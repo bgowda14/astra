@@ -1,0 +1,89 @@
+# Frigate 0.18 config for Astra (M7). astra-core switches detect/recordings/
+# snapshots ON (AWAY) or OFF (HOME) over MQTT; everything starts ON here
+# because Frigate can only switch on what the config allows.
+mqtt:
+  enabled: true
+  host: mosquitto
+  port: 1883
+  topic_prefix: frigate
+
+go2rtc:
+  streams:
+    # One connection to the camera, shared by Frigate and the app's stills.
+    room:
+      - rtsp://{FRIGATE_TAPO_USER}:{FRIGATE_TAPO_PASS}@{FRIGATE_CAMERA_HOST}:554/stream1
+    room_sub:
+      - rtsp://{FRIGATE_TAPO_USER}:{FRIGATE_TAPO_PASS}@{FRIGATE_CAMERA_HOST}:554/stream2
+
+detectors:
+  ov:
+    type: openvino
+    device: GPU          # the laptop's Intel UHD 620
+
+model:
+  width: 300
+  height: 300
+  input_tensor: nhwc
+  input_pixel_format: bgr
+  path: /openvino-model/ssdlite_mobilenet_v2.xml
+  labelmap_path: /openvino-model/coco_91cl_bkgr.txt
+
+# Video decoding stays on the CPU: VA-API picks the wrong one of this
+# laptop's two GPUs, and the 640x360 detect stream is cheap to decode.
+ffmpeg:
+  hwaccel_args: []     # [] = no GPU decoding (Frigate's "auto" fails here)
+
+cameras:
+  room:
+    ffmpeg:
+      inputs:
+        - path: rtsp://127.0.0.1:8554/room
+          input_args: preset-rtsp-restream
+          roles: [record]
+        - path: rtsp://127.0.0.1:8554/room_sub
+          input_args: preset-rtsp-restream
+          roles: [detect]
+    detect:
+      enabled: true
+      width: 640
+      height: 360
+      fps: 5
+    objects:
+      track: [person, cat]
+      filters:
+        person:
+          min_score: 0.5
+          threshold: 0.72
+        cat:
+          min_score: 0.45
+          threshold: 0.65
+    record:
+      enabled: true
+      export:
+        hwaccel_args: []
+      continuous:
+        days: 0          # never record all the time
+      motion:
+        days: 3          # while AWAY: motion kept 3 days in Frigate's own store
+      alerts:
+        pre_capture: 5
+        post_capture: 10
+        retain:
+          days: 7
+      detections:
+        pre_capture: 5
+        post_capture: 10
+        retain:
+          days: 7
+    snapshots:
+      enabled: true
+      bounding_box: true
+      retain:
+        default: 7
+    review:
+      alerts:
+        labels: [person]
+      detections:
+        labels: [cat]
+
+version: 0.18-0

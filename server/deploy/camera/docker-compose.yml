@@ -1,0 +1,48 @@
+# M7 camera stack on the laptop. Started by `server/deploy/camera/up.sh`.
+# - frigate:   watches the Tapo C200, detects person/cat (Intel GPU), records while AWAY
+# - mosquitto: local message bus; astra-core uses it to switch HOME/AWAY and hear events
+# - ntfy:      private push server, reachable only over Tailscale
+# Nothing here listens on the building network or Astra Home except what's noted.
+services:
+  frigate:
+    image: ghcr.io/blakeblackshear/frigate:stable
+    container_name: frigate
+    restart: unless-stopped
+    shm_size: "256mb"
+    devices:
+      - /dev/dri:/dev/dri            # Intel GPU for OpenVINO detection
+    env_file: ${ASTRA_DATA}/frigate/frigate.env   # camera login, written by up.sh
+    volumes:
+      - ./frigate.yml:/config/config.yml
+      - ${ASTRA_DATA}/frigate/db:/config/db
+      - ${ASTRA_DATA}/frigate/media:/media/frigate
+      - type: tmpfs
+        target: /tmp/cache
+        tmpfs: {size: 500000000}
+    ports:
+      - "127.0.0.1:5000:5000"        # API, only for astra-core on this laptop
+      - "127.0.0.1:1984:1984"        # go2rtc stills for the app, this laptop only
+      - "${ASTRA_TAILSCALE_IP}:8971:8971"    # Frigate web UI (login), Tailscale only
+    depends_on: [mosquitto]
+
+  mosquitto:
+    image: eclipse-mosquitto:2
+    container_name: mosquitto
+    restart: unless-stopped
+    command: mosquitto -c /mosquitto-no-auth.conf
+    ports:
+      - "127.0.0.1:1883:1883"        # this laptop only
+
+  ntfy:
+    image: binwiederhier/ntfy:v2.14.0
+    container_name: ntfy
+    restart: unless-stopped
+    command: serve
+    environment:
+      NTFY_BASE_URL: "http://${ASTRA_TAILSCALE_IP}:8090"
+    volumes:
+      - ./ntfy.yml:/etc/ntfy/server.yml
+      - ${ASTRA_DATA}/ntfy:/var/cache/ntfy
+    ports:
+      - "127.0.0.1:8090:80"          # astra-core publishes here
+      - "${ASTRA_TAILSCALE_IP}:8090:80"      # your phone subscribes over Tailscale

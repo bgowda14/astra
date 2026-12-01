@@ -1,0 +1,8 @@
+# Private ntfy on the laptop: keeps every alert and its photo, reachable only
+# over Tailscale. Pop-ups go through ntfy.sh separately (see camera.push).
+# base-url is set by docker-compose.yml (NTFY_BASE_URL).
+cache-file: "/var/cache/ntfy/cache.db"
+cache-duration: "72h"
+attachment-cache-dir: "/var/cache/ntfy/attachments"
+attachment-expiry-duration: "72h"
+behind-proxy: false
