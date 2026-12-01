@@ -112,7 +112,8 @@ def test_mcp_handshake_and_tool_list(client):
                          headers={"Authorization": f"Bearer {mcp_server.token()}"})
     assert notify.status_code == 202
     names = {t["name"] for t in rpc(client, "tools/list").json()["result"]["tools"]}
-    assert names == {"search_brain", "remember", "add_lesson", "list_vault", "read_vault", "write_vault"}
+    assert names == {"search_brain", "remember", "add_lesson", "open_questions", "answer_question",
+                     "list_vault", "read_vault", "write_vault"}
 
 
 def test_mcp_remember_lesson_search_and_vault(client):

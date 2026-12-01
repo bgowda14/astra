@@ -15,7 +15,7 @@ struct ChatLine: Identifiable, Equatable {
 /// The mic runs continuously (with the iPhone's echo cancellation) into
 /// Apple's on-device speech recognizer. While armed it only looks for the wake
 /// word ("Astra", "Hey Astra"). After the wake word it captures the command
-/// until ~1.2 s of silence, then hands the words and a few seconds of your
+/// until you pause (endOfSpeechSilence), then hands the words and a few seconds of your
 /// voice (so the server knows who's speaking) to `handler`. Replies play in
 /// Astra's own voice, made on the home server; if the server can't be
 /// reached, the phone's built-in voice takes over. Astra keeps listening while

@@ -31,7 +31,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import actions, commands, config, extract, knowledge, mcp_server, songs, storage, vault
+from . import actions, commands, config, extract, knowledge, mcp_server, selfknow, songs, storage, vault
 from .agent import Agent, AgentError, Conversation
 from .lights import Lights
 from .camera import Camera, SET_CAMERA_MODE_TOOL
@@ -136,6 +136,7 @@ async def lifespan(_: FastAPI):
         except OSError as e:
             log.warning("vault setup: %s", e)
         brain = Brain()
+    await asyncio.to_thread(selfknow.publish)   # "How Astra works" into the vault
     try:
         mcp_server.token()   # Claude Code's key, made once
     except OSError as e:
@@ -166,6 +167,8 @@ async def lifespan(_: FastAPI):
         agent.tools["add_calendar_event"] = (actions.ADD_EVENT_TOOL, tool_add_calendar_event)
         agent.tools["web_search"] = (actions.WEB_SEARCH_TOOL, tool_web_search)
         agent.tools["search_memory"] = (actions.SEARCH_MEMORY_TOOL, tool_search_memory)
+        agent.tools["about_yourself"] = (actions.ABOUT_YOURSELF_TOOL, tool_about_yourself)
+        agent.tools["ask_claude"] = (actions.ASK_CLAUDE_TOOL, tool_ask_claude)
     if day_watcher is None:
         day_watcher = day_mod.DayWatcher(on_change=day_changed)
     if camera is None:
@@ -1169,6 +1172,28 @@ async def tool_search_memory(args: dict) -> dict:
         except OSError as e:
             log.warning("vault search: %s", e)
     return {"ok": True, "found": lines} if lines else {"ok": True, "found": [], "note": "Nothing matching."}
+
+
+async def tool_about_yourself(args: dict) -> dict:
+    question = str(args.get("question") or "").strip() or "overview"
+    return {"ok": True, **await asyncio.to_thread(selfknow.about, question),
+            "if_not_fully_answered": ("If this doesn't fully answer what was asked, call ask_claude (kind question) "
+                                      "now, without asking first, answer what you can, and say you've asked Claude, "
+                                      "who'll answer overnight.")}
+
+
+async def tool_ask_claude(args: dict) -> dict:
+    who = _speaker_owner()
+    if who is None:
+        return {"ok": False, "error": "I only pass things to Claude for voices I recognise."}
+    text = str(args.get("text") or "").strip()
+    if len(text.split()) < 3:
+        return {"ok": False, "error": "Say it as one clear sentence."}
+    kind = str(args.get("kind") or "question")
+    item = await asyncio.to_thread(selfknow.ask, text, kind, who)
+    when = ("Claude answers questions overnight, and I'll know it next time you ask" if item["kind"] == "question"
+            else "Claude will build it the next time the owner works on Astra in Claude Code")
+    return {"ok": True, "passed_on": item["text"], "what_happens": when}
 
 
 async def announce(text: str) -> int:

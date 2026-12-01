@@ -6,7 +6,8 @@ Connect once on the Mac:
     claude mcp add --transport http --scope user astra http://<laptop>:8000/mcp \\
         --header "Authorization: Bearer <contents of ~/astra-data/mcp-token>"
 
-Tools: search_brain, remember, add_lesson, list_vault, read_vault, write_vault.
+Tools: search_brain, remember, add_lesson, open_questions, answer_question,
+list_vault, read_vault, write_vault.
 Everything is saved as "sir" (the owner, who uses Claude Code). Only your own
 devices (ASTRA_PERSONAL_DEVICES, plus the laptop itself) AND the secret key get
 in; the key matters because the building's network also hands out 100.x
@@ -25,7 +26,7 @@ import secrets
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
 
-from . import actions, config, private, vault
+from . import actions, config, private, selfknow, vault
 
 log = logging.getLogger("astra.mcp")
 
@@ -59,6 +60,11 @@ TOOLS = [
     _tool("add_lesson", "Save how the owner wants something done, e.g. after they correct you "
                         "('Always run the tests before deploying Astra.'). One clear instruction.",
           {"lesson": {"type": "string"}}, ["lesson"]),
+    _tool("open_questions", "Questions Astra couldn't answer about itself, and feature requests it passed on "
+                            "(answer questions from the Astra code with answer_question).", {}, []),
+    _tool("answer_question", "Answer one of Astra's open questions (by id), in plain words Astra can say aloud; "
+                             "for a feature request, say what was built. Astra uses it from then on.",
+          {"id": {"type": "integer"}, "answer": {"type": "string"}}, ["id", "answer"]),
     _tool("list_vault", "List a folder of the vault ('' for the top, '02-Projects', ...).",
           {"folder": {"type": "string"}}, []),
     _tool("read_vault", "Read one vault file, e.g. '02-Projects/Astra.md'.",
@@ -135,6 +141,15 @@ async def call(name: str, args: dict) -> dict:
                 return _error("Say the lesson as one clear instruction.")
             await asyncio.to_thread(brain.add_lesson, OWNER, lesson, "claude-code")
             return _text("Lesson saved.")
+        if name == "open_questions":
+            return _text(await asyncio.to_thread(selfknow.open_items))
+        if name == "answer_question":
+            try:
+                item = await asyncio.to_thread(selfknow.answer, int(args.get("id")), str(args.get("answer") or ""))
+            except (ValueError, TypeError, LookupError) as e:
+                return _error(str(e))
+            await asyncio.to_thread(_told, item)
+            return _text(f"Answered #{item['id']}.")
         if name == "list_vault":
             return _text(await asyncio.to_thread(vault.listing, str(args.get("folder") or "")))
         if name == "read_vault":
@@ -149,6 +164,12 @@ async def call(name: str, args: dict) -> dict:
         log.exception("mcp tool %s failed", name)
         return _error("That didn't work on Astra's side.")
     return _error(f"No tool called {name}.")
+
+
+def _told(item: dict) -> None:
+    """A pop-up that Claude answered (just that: the question stays private)."""
+    from . import watchdog
+    watchdog._notify(f"Claude answered your {item['kind']} #{item['id']} to Astra. Ask Astra again any time.")
 
 
 async def _answer(msg: dict) -> dict | None:

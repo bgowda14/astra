@@ -10,6 +10,8 @@
    block of facts kept up to date (folder, GitHub, dates, what it's made of,
    recent Claude Code days). What you or Claude write in the note is never
    touched; only the block between the astra:auto markers is.
+4. Astra's questions about itself: if any are open, Claude Code answers them
+   from the code (claude -p, read-only tools plus answer_question).
 
 Everything goes to Astra's memory connection on the laptop (/mcp, over
 Tailscale) with the key in ~/.astra/brain-token. Standard library only, so it
@@ -353,6 +355,40 @@ def memory_notes() -> dict[str, str]:
     return notes
 
 
+# --------------------------------------------------------------------------- Astra's questions
+
+CLAUDE_BIN = HOME / ".local" / "bin" / "claude"
+REPO = Path(__file__).resolve().parent.parent
+ANSWER_PROMPT = """Astra (the home assistant in this repository) has questions about itself that it couldn't answer.
+Use the astra MCP tool open_questions to see them. For each one whose kind is "question" (skip feature requests):
+find the real answer in this repository's code (server/astra_core, ios, mac; server/astra_core/capabilities.md is
+Astra's current self-description), then call answer_question with its id and an answer in two to five plain
+sentences that Astra can say aloud: accurate, no file names, code or jargon. If the code doesn't settle it, say so
+honestly instead of guessing. Don't change any files."""
+
+
+def answer_questions(brain: Brain) -> int:
+    """If Astra has open questions, Claude Code answers them from the code (once a night)."""
+    try:
+        waiting = [q for q in json.loads(brain.call("open_questions")) if q.get("kind") == "question"]
+    except (LookupError, ValueError):
+        return 0
+    if not waiting or brain.dry or not CLAUDE_BIN.exists():
+        return len(waiting) if brain.dry else 0
+    try:
+        done = subprocess.run(
+            [str(CLAUDE_BIN), "-p", ANSWER_PROMPT, "--allowedTools",
+             "Read,Grep,Glob,mcp__astra__open_questions,mcp__astra__answer_question"],
+            cwd=REPO, capture_output=True, text=True, timeout=900)
+        print(done.stdout[-1500:].strip())
+        if done.returncode:
+            print(f"Claude Code couldn't answer this time: {done.stderr[-500:].strip()}", file=sys.stderr)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        print(f"Claude Code didn't run: {e}", file=sys.stderr)
+    left = [q for q in json.loads(brain.call("open_questions")) if q.get("kind") == "question"]
+    return len(waiting) - len(left)
+
+
 # --------------------------------------------------------------------------- the run
 
 def main() -> int:
@@ -395,6 +431,7 @@ def main() -> int:
             last = max(active[name]) if active[name] else (facts(folder)["last"].partition("|")[0])
             entries.append((name, what_it_is(note), last))
         brain.write("02-Projects/00-Project-Index.md", index_note(brain.read("02-Projects/00-Project-Index.md"), entries))
+        answered = answer_questions(brain)
     except (urllib.error.URLError, OSError) as e:
         print(f"Couldn't reach Astra ({e}); will try again next run.", file=sys.stderr)
         return 1
@@ -404,7 +441,8 @@ def main() -> int:
             "last_day": date.today().isoformat(), "last_run": datetime.now().isoformat(timespec="seconds"),
             "cwds": sorted(cwds | set(state.get("cwds", [])) | all_cwds),
             "active": {k: sorted(v) for k, v in active.items()}}, indent=1))
-    print(f"{len(days)} day(s) of Claude Code, {len(projects)} project(s) synced.")
+    print(f"{len(days)} day(s) of Claude Code, {len(projects)} project(s) synced; "
+          f"{answered} question(s) from Astra {'waiting' if dry else 'answered'}.")
     return 0
 
 

@@ -96,6 +96,24 @@ SEARCH_MEMORY_TOOL = _fn(
      "to_date": {"type": "string", "description": "Optional last day, YYYY-MM-DD (same as from_date for one day)."}},
     [])
 
+ABOUT_YOURSELF_TOOL = _fn(
+    "about_yourself",
+    ("How you (Astra) work: your voice fingerprint / speaker recognition, wake word and hearing, your voice, "
+     "your brain and memory, lessons, lights, TV, music, camera, calendar and email, privacy (what leaves the "
+     "house), backups, and what you can't do yet. Use it for ANY question about yourself ('how does your voice "
+     "recognition work?', 'where is my data stored?', 'can you recognise faces?') and answer from what it returns, "
+     "in plain words. Never guess about yourself."),
+    {"question": {"type": "string", "description": "The question about yourself, in a few words."}}, ["question"])
+
+ASK_CLAUDE_TOOL = _fn(
+    "ask_claude",
+    ("Pass something to Claude, the developer who builds you in Claude Code. kind 'question': something about how "
+     "you work that about_yourself didn't answer (Claude answers overnight from your code, and you'll know it next "
+     "time). kind 'feature': something they want you to be able to do ('I want you to…', 'can you learn to…'); "
+     "Claude builds it when the owner next works on you. Then tell them briefly that you've passed it on."),
+    {"text": {"type": "string", "description": "The question or the feature, in one clear sentence."},
+     "kind": {"type": "string", "enum": ["question", "feature"]}}, ["text", "kind"])
+
 MEMORY_RESULTS = 8          # search hits: enough to answer, small enough to stay quick
 VAULT_RESULTS = 4           # project notes, ideas, Claude Code logs from the vault
 MEMORY_DAY_RESULTS = 20     # "what did we talk about yesterday?": the latest of that span

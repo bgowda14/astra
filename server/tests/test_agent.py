@@ -1,3 +1,4 @@
+import zlib
 import base64
 from datetime import datetime
 
@@ -43,7 +44,7 @@ class FakeEmbedder:
         v = np.zeros(self.DIM, dtype=np.float32)
         for w in re.findall(r"[a-z']+", text.lower()):
             if len(w) > 2:
-                v[hash(w) % self.DIM] += 1
+                v[zlib.crc32(w.encode()) % self.DIM] += 1   # stable across runs, unlike hash()
         n = np.linalg.norm(v)
         return v / n if n else v
 
