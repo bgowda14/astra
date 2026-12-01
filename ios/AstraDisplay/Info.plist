@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- Set in Config.xcconfig / Local.xcconfig. -->
+	<key>AstraServerHost</key>
+	<string>$(ASTRA_SERVER_HOST)</string>
+	<key>AstraHomeHost</key>
+	<string>$(ASTRA_HOME_HOST)</string>
+	<key>AstraLanHost</key>
+	<string>$(ASTRA_LAN_HOST)</string>
+	<key>AstraNotesHost</key>
+	<string>$(ASTRA_NOTES_HOST)</string>
+	<key>AstraOwnerName</key>
+	<string>$(ASTRA_OWNER_NAME)</string>
+	<key>AstraHighlightWord</key>
+	<string>$(ASTRA_HIGHLIGHT_WORD)</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<!-- astra-core is reached over Tailscale (100.x addresses), which ATS
+		     doesn't treat as local. Traffic is already encrypted by Tailscale.
+		     (Don't add NSAllowsLocalNetworking: it makes iOS ignore this key.) -->
+		<key>NSAllowsArbitraryLoads</key>
+		<true/>
+	</dict>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Astra connects to its brain running on your home server.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>Astra listens for “Hey Astra” and your commands. Audio is processed on this phone.</string>
+	<key>NSSpeechRecognitionUsageDescription</key>
+	<string>Astra turns what you say into text on this phone so it can answer you.</string>
+	<!-- The Dynamic Island, and recording while only the Island is on screen. -->
+	<key>NSSupportsLiveActivities</key>
+	<true/>
+	<key>UIBackgroundModes</key>
+	<array>
+		<string>audio</string>
+	</array>
+	<key>UIStatusBarHidden</key>
+	<true/>
+	<key>UIViewControllerBasedStatusBarAppearance</key>
+	<true/>
+</dict>
+</plist>

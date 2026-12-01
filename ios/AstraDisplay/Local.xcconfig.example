@@ -1,0 +1,11 @@
+// Copy to Local.xcconfig and fill in. Local.xcconfig is never committed.
+ASTRA_TEAM = YOURTEAMID
+ASTRA_BUNDLE_PREFIX = com.yourname
+// Your server's Tailscale address (and, optionally, other ways to reach it).
+ASTRA_SERVER_HOST = your-server
+ASTRA_HOME_HOST =
+ASTRA_LAN_HOST =
+// A Tailscale name for private notes, e.g. your-server.tailXXXXXX.ts.net
+ASTRA_NOTES_HOST = your-server
+ASTRA_OWNER_NAME = Alex
+ASTRA_HIGHLIGHT_WORD = dentist

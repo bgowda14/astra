@@ -1,0 +1,15 @@
+// Where your Astra server is, and your signing details.
+// Put your own values in Local.xcconfig next to this file (it isn't in git);
+// see Local.xcconfig.example. Anything set there replaces these.
+ASTRA_TEAM =
+ASTRA_BUNDLE_PREFIX = com.example
+// Host names or addresses only (no http://).
+ASTRA_SERVER_HOST = localhost
+ASTRA_HOME_HOST =
+ASTRA_LAN_HOST =
+ASTRA_NOTES_HOST = localhost
+ASTRA_OWNER_NAME =
+// Calendar events with this word in the title stand out.
+ASTRA_HIGHLIGHT_WORD =
+
+#include? "Local.xcconfig"
