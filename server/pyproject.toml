@@ -1,0 +1,34 @@
+[project]
+name = "astra-core"
+version = "0.1.0"
+description = "Astra's brain: WebSocket hub for the Astra Display app, agent, memory and home integrations."
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.32",
+    "google-genai>=1.0",
+    "sherpa-onnx>=2.0",
+    "numpy>=1.26",
+    "soundfile>=0.12",
+    "espeakng-loader>=0.2",
+    "phonemizer-fork>=3.3",
+    "num2words>=0.5",
+    "fastembed>=0.4",
+    "openai>=1.50",
+    "pywizlight>=0.6",
+    "aiomqtt>=2.3",
+    "httpx>=0.27",
+    "caldav>=1.4",
+    "pytapo>=3.3",
+    "websockets>=13",
+    "yt-dlp>=2026.1.1",
+]
+
+[dependency-groups]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "httpx>=0.27"]
+
+[tool.uv]
+package = false
+
+[tool.pytest.ini_options]
+pythonpath = ["."]

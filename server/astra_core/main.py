@@ -1,0 +1,1514 @@
+"""astra-core: the brain Astra Display talks to.
+
+/health for checks, /ws for the iPhone apps. Clients send JSON messages with
+a "type":
+
+    hello      -> welcome {voice, speakers}
+    ping       -> pong
+    utterance  {id, text, audio?}   something said to Astra; the brain answers
+    speak      {id, text, audio?}   the phone answered itself (lights, time);
+                                    we add the right title and the voice
+Answers come back as:
+    reply_delta {id, text}           text as it streams in
+    reply_audio {id, seq, text, audio}  one spoken sentence (base64 WAV)
+    reply_done  {id, text, title, audio_chunks}
+    reply_error {id, error, message, audio_chunks}
+
+`audio` from the phone is base64 16 kHz mono 16-bit PCM of the command, used
+to recognise who is speaking.
+"""
+
+import asyncio
+import base64
+import binascii
+import json
+import logging
+import os
+import time
+from datetime import datetime, timedelta
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+
+from . import actions, commands, config, extract, knowledge, songs, storage
+from .agent import Agent, AgentError, Conversation
+from .lights import Lights
+from .camera import Camera, SET_CAMERA_MODE_TOOL
+from . import day as day_mod
+from .weather import Weather
+from .spotify import Spotify, SpotifyError, MUSIC_TOOL
+from . import spotify as spotify_mod
+from .tv import TV, TVError, TV_TOOL
+from . import youtube_cast
+from urllib.parse import urlencode
+import contextvars
+from .memory import Brain
+from .speakers import Enrollment, SpeakerID, wants_enrollment
+from .cloud_voice import CloudVoice, CloudVoiceError
+from .tts import Voice, split_sentences, with_title
+
+log = logging.getLogger("astra")
+STARTED = time.time()
+
+
+class Hub:
+    """Tracks connected phones and broadcasts to them (e.g. reminders)."""
+
+    def __init__(self) -> None:
+        self.sessions: set["Session"] = set()
+
+    @property
+    def clients(self) -> set["Session"]:
+        return self.sessions
+
+    def join(self, session: "Session") -> None:
+        self.sessions.add(session)
+        log.info("client connected (%d online)", len(self.sessions))
+
+    def leave(self, session: "Session") -> None:
+        self.sessions.discard(session)
+        log.info("client left (%d online)", len(self.sessions))
+
+    async def broadcast(self, message: dict) -> int:
+        delivered = 0
+        for session in list(self.sessions):
+            # Spoken reminders and timers wait for a phone that stays connected.
+            if message.get("type") == "reminder" and getattr(session, "brief", False):
+                continue
+            try:
+                await session.send(message)
+                delivered += 1
+            except Exception:
+                self.leave(session)
+        return delivered
+
+
+hub = Hub()
+agent = Agent()
+voice = Voice()              # local Kokoro: backup voice + instant cached phrases
+cloud_voice = CloudVoice()   # OpenAI Marin: main voice when configured
+speakers = SpeakerID()
+brain: Brain | None = None   # opened at startup (tests put their own in)
+lights: Lights | None = None  # WiZ bulbs, loaded at startup
+camera: Camera | None = None  # Tapo camera via Frigate, started at startup
+day_watcher: day_mod.DayWatcher | None = None  # Apple Calendar + work Gmail (read-only)
+weather = Weather()  # Open-Meteo for the clock page and the brain
+spotify = Spotify()  # music on the display phone (Spotify Connect)
+tv = TV()  # the living-room TV, through the Couch TV bridge
+timers = actions.Timers()  # running countdowns
+# Who is talking in the reply being made right now (the tools check it).
+current_speaker: contextvars.ContextVar[str | None] = contextvars.ContextVar("speaker", default=None)
+
+
+def warm_memory() -> None:
+    """Loads the memory-search model and catches up the search index."""
+    try:
+        brain.embedder.query("warm up")
+        added = brain.index_pending()
+        if added:
+            log.info("search index: added %d items", added)
+    except Exception:
+        log.exception("preparing memory search failed")
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    global brain, lights, camera, day_watcher
+    config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    if brain is None:
+        brain = Brain()
+    from . import brainmap
+    brainmap.brain_source = lambda: brain   # the live memory, for the /brain map
+    private.brain_source = lambda: brain
+    if lights is None:
+        lights = Lights()
+    if hasattr(agent, "tools"):   # the OpenAI brain can act on the lights
+        agent.tools["set_lights"] = (SET_LIGHTS_TOOL, tool_set_lights)
+        agent.tools["set_camera_mode"] = (SET_CAMERA_MODE_TOOL, tool_set_camera_mode)
+        agent.tools["get_calendar"] = (day_mod.GET_CALENDAR_TOOL, tool_get_calendar)
+        agent.tools["check_email"] = (day_mod.CHECK_EMAIL_TOOL, tool_check_email)
+        agent.tools["get_todos"] = (day_mod.GET_TODOS_TOOL, tool_get_todos)
+        agent.tools["mark_todo_done"] = (day_mod.MARK_TODO_DONE_TOOL, tool_mark_todo_done)
+        agent.tools["music"] = (MUSIC_TOOL, tool_music)
+        agent.tools["tv"] = (TV_TOOL, tool_tv)
+        agent.tools["add_reminder"] = (actions.ADD_REMINDER_TOOL, tool_add_reminder)
+        agent.tools["list_reminders"] = (actions.LIST_REMINDERS_TOOL, tool_list_reminders)
+        agent.tools["cancel_reminder"] = (actions.CANCEL_REMINDER_TOOL, tool_cancel_reminder)
+        agent.tools["set_timer"] = (actions.SET_TIMER_TOOL, tool_set_timer)
+        agent.tools["list_timers"] = (actions.LIST_TIMERS_TOOL, tool_list_timers)
+        agent.tools["cancel_timer"] = (actions.CANCEL_TIMER_TOOL, tool_cancel_timer)
+        agent.tools["add_calendar_event"] = (actions.ADD_EVENT_TOOL, tool_add_calendar_event)
+        agent.tools["web_search"] = (actions.WEB_SEARCH_TOOL, tool_web_search)
+    if day_watcher is None:
+        day_watcher = day_mod.DayWatcher(on_change=day_changed)
+    if camera is None:
+        camera = Camera(on_state=camera_state_changed, on_alert=camera_alert)
+    log.info("astra-core %s up, data in %s, model %s, key %s",
+             config.VERSION, config.DATA_DIR, agent.model, "set" if agent.available else "MISSING")
+    loop = asyncio.get_running_loop()
+    # Load the voice, speaker and memory-search models in the background;
+    # replies work without them (phones fall back to their own voice, no titles).
+    loop.run_in_executor(None, lambda: voice.load(knowledge.load()))
+    loop.run_in_executor(None, speakers.load)
+    loop.run_in_executor(None, warm_memory)
+    clock = asyncio.create_task(reminder_clock())
+    ticking = asyncio.create_task(timer_clock())
+    watcher = asyncio.create_task(lights_watch())
+    watching = asyncio.create_task(camera.run())
+    guarding = asyncio.create_task(camera.keep_private())
+    reading = asyncio.create_task(day_watcher.run())
+    weather.on_change = weather_changed
+    forecasting = asyncio.create_task(weather.run())
+    spotify.on_change = music_changed
+    listening = asyncio.create_task(spotify.run())
+    viewing = asyncio.create_task(tv.run())
+    yield
+    viewing.cancel()
+    listening.cancel()
+    reading.cancel()
+    forecasting.cancel()
+    clock.cancel()
+    ticking.cancel()
+    watcher.cancel()
+    watching.cancel()
+    guarding.cancel()
+
+
+app = FastAPI(title="astra-core", version=config.VERSION, lifespan=lifespan)
+
+
+def _tailscale_ips() -> set[str]:
+    import subprocess
+    try:
+        out = subprocess.run(["tailscale", "ip"], capture_output=True, text=True, timeout=5).stdout
+        return {line.strip() for line in out.splitlines() if line.strip()}
+    except (OSError, subprocess.SubprocessError):
+        return set()
+
+
+TRUSTED_LOCAL = {"127.0.0.1", "::1", "10.42.0.1"} | _tailscale_ips() | {
+    a.strip() for a in os.getenv("ASTRA_TRUSTED_LOCAL", "").split(",") if a.strip()}
+
+
+def arrived_from_home(scope) -> bool:
+    """True when a connection came in on Tailscale, Astra Home or this laptop.
+
+    The building network also uses 100.x addresses, so the caller's address
+    can't tell them apart; the laptop address it arrived on can.
+    """
+    import ipaddress
+    local = (scope.get("server") or ("",))[0] or ""
+    try:
+        ipaddress.ip_address(local)
+    except ValueError:
+        return True   # not a real network socket (tests)
+    return local in TRUSTED_LOCAL
+
+
+class HomeOnly:
+    """Refuses anything that reached the laptop over the building network."""
+
+    def __init__(self, inner) -> None:
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] in ("http", "websocket") and not arrived_from_home(scope):
+            log.warning("refused %s from %s on %s (building network)", scope["type"],
+                        (scope.get("client") or ("?",))[0], (scope.get("server") or ("?",))[0])
+            if scope["type"] == "http":
+                await send({"type": "http.response.start", "status": 403, "headers": [(b"content-type", b"text/plain")]})
+                await send({"type": "http.response.body", "body": b"Forbidden"})
+            else:
+                await send({"type": "websocket.close", "code": 1008})
+            return
+        await self.inner(scope, receive, send)
+
+
+app.add_middleware(HomeOnly)
+
+from .brainmap import router as brainmap_router  # noqa: E402  (the /brain page)
+app.include_router(brainmap_router)
+
+from . import private  # noqa: E402  (private notes and search, /me/...)
+app.include_router(private.router)
+
+
+@app.get("/health")
+async def health() -> dict:
+    return {
+        "status": "ok",
+        "version": config.VERSION,
+        "uptime_s": round(time.time() - STARTED),
+        "clients": len(hub.clients),
+        "brain": {"main": agent.brain_name, "model": agent.model, "fallbacks": agent.fallbacks, "last_used": agent.last_model, "key": agent.available},
+        "voice": {"main": cloud_voice.name if cloud_voice.ready else "kokoro", "kokoro_ready": voice.ready},
+        "speakers": {"ready": speakers.ready, "enrolled": speakers.enrolled},
+        "knowledge_chars": len(knowledge.load()),
+        "lights": lights.state() if lights else None,
+        "memory": brain.stats() if brain else None,
+        "recordings": storage.status(config.RECORDINGS_DIR),
+        "camera": camera.state() if camera else None,
+        "day": {**day_watcher.connected, "events": len(day_watcher.day.events), "mail": len(day_watcher.day.mail),
+                "calendar_error": day_watcher.day.calendar_error, "mail_error": day_watcher.day.mail_error}
+               if day_watcher else None,
+    }
+
+
+def from_home(request: Request) -> bool:
+    """Only phones on Tailscale or Astra Home (and this laptop) see the camera."""
+    return arrived_from_home(request.scope)
+
+
+def live_allowed(request_or_ws) -> bool:
+    return bool(camera and arrived_from_home(request_or_ws.scope) and camera.privacy is False)
+
+
+@app.get("/camera/live/{path:path}")
+async def camera_live_page(path: str, request: Request) -> Response:
+    """go2rtc's player page and scripts, relayed (go2rtc itself stays private)."""
+    if not live_allowed(request):
+        return Response("Privacy mode is on.", status_code=403)
+    import httpx
+    async with httpx.AsyncClient(timeout=10) as http:
+        r = await http.get(f"{config.GO2RTC_URL}/{path}", params=dict(request.query_params))
+    return Response(r.content, status_code=r.status_code,
+                    media_type=r.headers.get("content-type"), headers={"Cache-Control": "no-store"})
+
+
+@app.websocket("/camera/live/api/ws")
+async def camera_live_ws(ws: WebSocket) -> None:
+    """The live video itself (MSE over WebSocket), relayed from go2rtc."""
+    if not live_allowed(ws):
+        await ws.close(code=1008)
+        return
+    import websockets
+    await ws.accept()
+    query = str(ws.url.query)
+    upstream_url = config.GO2RTC_URL.replace("http", "ws", 1) + "/api/ws" + (f"?{query}" if query else "")
+    try:
+        async with websockets.connect(upstream_url, max_size=None) as upstream:
+            async def to_camera():
+                while True:
+                    msg = await ws.receive()
+                    if msg.get("type") == "websocket.disconnect":
+                        return
+                    if msg.get("text") is not None:
+                        await upstream.send(msg["text"])
+                    elif msg.get("bytes") is not None:
+                        await upstream.send(msg["bytes"])
+
+            async def to_phone():
+                async for data in upstream:
+                    if camera is None or camera.privacy is not False:
+                        return   # privacy came back on: stop the stream at once
+                    if isinstance(data, bytes):
+                        await ws.send_bytes(data)
+                    else:
+                        await ws.send_text(data)
+
+            tasks = [asyncio.create_task(to_camera()), asyncio.create_task(to_phone())]
+            await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for t in tasks:
+                t.cancel()
+    except Exception as e:
+        log.info("live view relay ended: %s", e)
+    finally:
+        try:
+            await ws.close()
+        except Exception:
+            pass
+
+
+SPOTIFY_PAGE = """<!doctype html><html><head><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Astra · Spotify</title><style>body{font:16px -apple-system,system-ui,sans-serif;background:#0b0d12;color:#e8eaf0;
+max-width:560px;margin:40px auto;padding:0 16px}input{width:100%;padding:10px;border-radius:8px;border:1px solid #333;
+background:#151821;color:#fff;font-size:15px;box-sizing:border-box}button,a.b{display:inline-block;margin-top:10px;
+padding:10px 18px;border-radius:999px;border:0;background:#1db954;color:#000;font-weight:600;text-decoration:none}
+.m{color:#9aa0ad;font-size:14px}.e{color:#ff8a65}code{background:#151821;padding:2px 6px;border-radius:4px}</style></head>
+<body><h2>Spotify for Astra</h2>{body}</body></html>"""
+
+
+async def _tv_request(request: Request, job) -> Response:
+    """The app's quick TV buttons. Only JSON is accepted, so a web page elsewhere can't press them."""
+    if not request.headers.get("content-type", "").startswith("application/json"):
+        return JSONResponse({"ok": False, "error": "send JSON"}, status_code=415)
+    try:
+        body = await request.json()
+        assert isinstance(body, dict)
+    except (ValueError, AssertionError):
+        return JSONResponse({"ok": False, "error": "invalid JSON"}, status_code=400)
+    try:
+        return JSONResponse({"ok": True, **await job(body)})
+    except TVError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=502)
+    except (TypeError, ValueError):
+        return JSONResponse({"ok": False, "error": "that value isn't valid"}, status_code=400)
+
+
+@app.post("/debug/island")
+async def island_report(request: Request) -> Response:
+    """How each step of the phone's Dynamic Island listening test went (no spoken words)."""
+    if not request.headers.get("content-type", "").startswith("application/json"):
+        return Response(status_code=415)
+    try:
+        steps = (await request.json()).get("steps")
+    except (ValueError, AttributeError):
+        steps = None
+    for step in steps[:40] if isinstance(steps, list) else []:
+        log.info("island test: %s", " ".join(str(step).split())[:240])
+    return JSONResponse({"ok": True})
+
+
+@app.post("/lights")
+async def lights_switch(request: Request) -> Response:
+    """All lights on or off, for the phone's Siri shortcut. JSON only, like the TV buttons."""
+    if not request.headers.get("content-type", "").startswith("application/json"):
+        return JSONResponse({"ok": False, "error": "send JSON"}, status_code=415)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    on = body.get("on") if isinstance(body, dict) else None
+    if not isinstance(on, bool):
+        return JSONResponse({"ok": False, "error": "say whether the lights go on or off"}, status_code=400)
+    if lights is None or not lights.bulbs:
+        return JSONResponse({"ok": False, "error": "No lights are set up."}, status_code=503)
+    state = await lights.apply(None, on=on)
+    await hub.broadcast({"type": "lights_state", "bulbs": state})
+    if not all(b["reachable"] for b in state):
+        return JSONResponse({"ok": False, "error": "Some lights didn't respond."}, status_code=502)
+    return JSONResponse({"ok": True})
+
+
+@app.get("/tv/status")
+async def tv_status() -> Response:
+    try:
+        await tv.status()
+    except TVError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=502)
+    return JSONResponse({"ok": True, **tv.describe()})
+
+
+@app.post("/tv/key")
+async def tv_key(request: Request) -> Response:
+    async def job(body):
+        await tv.key(str(body.get("key", "")))
+        return {}
+    return await _tv_request(request, job)
+
+
+@app.post("/tv/volume")
+async def tv_volume(request: Request) -> Response:
+    async def job(body):
+        level = body.get("level")
+        return {"volume": await tv.volume(body.get("action"), body.get("steps"),
+                                          None if level is None else int(level))}
+    return await _tv_request(request, job)
+
+
+@app.post("/tv/power")
+async def tv_power(request: Request) -> Response:
+    async def job(body):
+        return {"power": await tv.power(str(body.get("state", "")))}
+    return await _tv_request(request, job)
+
+
+TV_LINK_PAGE = """<!doctype html><meta charset=utf-8><meta name=viewport content="width=device-width,initial-scale=1">
+<title>Astra · TV link</title>
+<style>body{font:17px -apple-system,system-ui,sans-serif;background:#0b0f1a;color:#e8ecf5;max-width:30rem;
+margin:3rem auto;padding:0 16px;line-height:1.5}input,button{font:inherit;padding:.7rem;border-radius:.6rem;
+border:1px solid #33405e;background:#141b2d;color:inherit;width:100%;box-sizing:border-box;margin:.3rem 0}
+button{background:#2b6cf6;border:0;cursor:pointer}#out{min-height:1.5em}</style>
+<h2>Link TizenTube</h2><p>__STATE__</p>
+<p>1. On the TV, open TizenTube → Settings → <b>Link with TV code</b>.<br>2. Type that number here.</p>
+<form><input id=code inputmode=numeric autocomplete=off placeholder="TV code"><button>Link</button></form><p id=out></p>
+<script>document.querySelector("form").onsubmit=async e=>{e.preventDefault();out.textContent="Linking…";
+try{const r=await fetch("/tv/link",{method:"POST",headers:{"Content-Type":"application/json"},
+body:JSON.stringify({code:code.value})});const a=await r.json();out.textContent=a.ok?
+"Linked. Ask Astra to play a song.":a.error;if(a.ok)code.value=""}catch{out.textContent="Astra didn't answer."}}</script>"""
+
+
+@app.get("/tv/link")
+async def tv_link_page() -> HTMLResponse:
+    """Link TizenTube once, so songs can be played in it."""
+    state = ("✅ TizenTube is linked. Link again only if you reinstall it." if youtube_cast.linked_screen()
+             else "Not linked yet.")
+    return HTMLResponse(TV_LINK_PAGE.replace("__STATE__", state), headers={"Cache-Control": "no-store"})
+
+
+@app.post("/tv/link")
+async def tv_link(request: Request) -> Response:
+    """JSON only, so another website open in a browser can't send it."""
+    if not request.headers.get("content-type", "").startswith("application/json"):
+        return JSONResponse({"ok": False, "error": "send JSON"}, status_code=415)
+    try:
+        body = await request.json()
+    except ValueError:
+        body = None
+    code = body.get("code") if isinstance(body, dict) else None
+    try:
+        await youtube_cast.pair(str(code or ""))
+    except youtube_cast.CastError as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    return JSONResponse({"ok": True})
+
+
+def _spotify_page(body: str) -> HTMLResponse:
+    return HTMLResponse(SPOTIFY_PAGE.replace("{body}", body), headers={"Cache-Control": "no-store"})
+
+
+@app.get("/spotify")
+async def spotify_page(client_id: str = "", pasted: str = "", error: str = "") -> HTMLResponse:
+    """Connect Spotify: save the Client ID, sign in, done."""
+    import html
+    msg = f"<p class=e>{html.escape(error)}</p>" if error else ""
+    try:
+        if client_id:
+            spotify.set_client_id(client_id)
+        if pasted:
+            await spotify.finish_from_url(pasted)
+            return RedirectResponse("/spotify", status_code=303)
+    except SpotifyError as e:
+        msg = f"<p class=e>{html.escape(str(e))}</p>"
+    if spotify.signed_in:
+        await spotify.refresh()
+        return _spotify_page(msg + "<p>✅ Connected. " + html.escape(spotify.summary()) +
+                             "</p><p class=m>Open the Music page on the phones, or say “Astra, play something”.</p>")
+    if not spotify.client_id:
+        return _spotify_page(msg + f"""<p>1. At <b>developer.spotify.com/dashboard</b>, create an app (Web API)
+            with this redirect URI:</p><p><code>{spotify_mod.REDIRECT_URI}</code></p>
+            <p>2. Paste its <b>Client ID</b> here:</p>
+            <form><input name=client_id placeholder="32 letters and numbers" autocomplete=off><button>Save</button></form>""")
+    return _spotify_page(msg + """<p><a class=b href="/spotify/login">Sign in to Spotify</a></p>
+        <p class=m>If you're not on the laptop, the browser ends on a page that won't load (127.0.0.1).
+        That's expected: copy that page's whole address and paste it here.</p>
+        <form><input name=pasted placeholder="http://127.0.0.1:8000/spotify/callback?code=…" autocomplete=off>
+        <button>Finish</button></form>""")
+
+
+@app.get("/spotify/login")
+async def spotify_login() -> Response:
+    try:
+        return RedirectResponse(spotify.login_url())
+    except SpotifyError as e:
+        return RedirectResponse("/spotify?" + urlencode({"error": str(e)}))
+
+
+@app.get("/spotify/callback")
+async def spotify_callback(code: str = "", state: str = "", error: str = "") -> Response:
+    try:
+        if error:
+            raise SpotifyError(f"Spotify said: {error}")
+        await spotify.finish_login(code, state)
+        return RedirectResponse("/spotify")
+    except SpotifyError as e:
+        return RedirectResponse("/spotify?" + urlencode({"error": str(e)}))
+
+
+@app.get("/camera/frame.jpg")
+async def camera_frame(request: Request) -> Response:
+    """A fresh still from the camera, for the app's Home page."""
+    if not from_home(request):
+        return Response(status_code=403)
+    jpg = await camera.frame() if camera else None
+    if not jpg:
+        return Response(status_code=503)
+    return Response(jpg, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+class Session:
+    """One connected phone."""
+
+    REMEMBER_SPEAKER_S = 120   # a too-short clip keeps the last recognised speaker
+    NEW_CONVERSATION_S = 300   # after 5 quiet minutes, "sir"/"ma'am" is used again once
+    ENROLL_TIMEOUT_S = 180
+
+    def __init__(self, ws: WebSocket) -> None:
+        self.ws = ws
+        self.client = "unknown"
+        self.brief = False   # a short visit (the Dynamic Island): not told reminders
+        self.conversation = Conversation()
+        self.send_lock = asyncio.Lock()
+        self.title: str | None = None
+        self.title_at = 0.0
+        self.enrollment: Enrollment | None = None
+        self.enrollment_at = 0.0
+        self.last_reply_at = 0.0
+        self.watching_live = False   # this phone opened the camera's live view
+        # "Remind me to call mum" with no time: wait for the time in the next answer.
+        self.pending_reminder: str | None = None
+
+    def title_due(self) -> bool:
+        """Use the title only at the start of a conversation, not in every reply."""
+        return config.USE_TITLES and time.time() - self.last_reply_at > self.NEW_CONVERSATION_S
+
+    async def send(self, message: dict) -> None:
+        async with self.send_lock:
+            await self.ws.send_json(message)
+
+    def active_enrollment(self) -> Enrollment | None:
+        if self.enrollment and (self.enrollment.done or time.time() - self.enrollment_at > self.ENROLL_TIMEOUT_S):
+            self.enrollment = None
+        return self.enrollment
+
+
+def decode_audio(msg: dict) -> bytes:
+    raw = msg.get("audio")
+    if not raw:
+        return b""
+    try:
+        return base64.b64decode(raw)
+    except (binascii.Error, ValueError):
+        return b""
+
+
+async def who_is_speaking(session: Session, embedding) -> str | None:
+    """Title to use for this command. Before anyone has enrolled, everyone is
+    "sir". After that, unknown voices get no title."""
+    if not speakers.enrolled:
+        return "sir"
+    title, score = speakers.identify(embedding)
+    if title:
+        session.title, session.title_at = title, time.time()
+        return title
+    if embedding is None and session.title and time.time() - session.title_at < Session.REMEMBER_SPEAKER_S:
+        return session.title  # clip too short to judge; same conversation
+    return None
+
+
+def split_long_opening(text: str, min_words: int = 22) -> tuple[str, str]:
+    """A long sentence split at a comma near its middle (never right before a
+    lone "sir,"), so the first half plays while the second is made."""
+    words = text.split()
+    if len(words) < min_words:
+        return text, ""
+    for i, w in enumerate(words[:-1]):
+        share = (i + 1) / len(words)
+        if w.endswith(",") and 0.45 <= share <= 0.7:
+            if words[i + 1].lower().strip(",.") in ("sir", "ma'am") and words[i + 1].endswith(","):
+                i += 1
+            return " ".join(words[:i + 1]), " ".join(words[i + 1:])
+    return text, ""
+
+
+class Speech:
+    """Synthesize short replies together and stream longer replies at sentence boundaries."""
+
+    MIN_STREAM_CHARS = 240
+    MAX_CHUNK_CHARS = 450
+    FIRST_SENTENCE_CHARS = 25   # cloud voice: start speaking once a sentence this long is ready
+
+    def __init__(self, session: Session, rid) -> None:
+        self.session, self.rid = session, rid
+        self.pending: list[str] = []
+        self.closed = False
+        self.more = asyncio.Event()
+        self.sent = 0
+        self.task = asyncio.create_task(self._run())
+
+    def add(self, sentence: str) -> None:
+        self.pending.append(sentence)
+        self.more.set()
+
+    async def finish(self) -> int:
+        self.closed = True
+        self.more.set()
+        await self.task
+        return self.sent
+
+    def _take_chunk(self) -> str | None:
+        """The next chunk to speak, or None if we should wait for more text."""
+        if not self.pending:
+            return None
+        # With the streaming cloud voice, start on the first full sentence:
+        # the rest is ready long before that sentence finishes playing.
+        if (cloud_voice.ready and self.sent == 0 and not self.closed
+                and len(self.pending[0]) >= self.FIRST_SENTENCE_CHARS):
+            return self.pending.pop(0)
+        if not self.closed and len(" ".join(self.pending)) < self.MIN_STREAM_CHARS:
+            return None
+        if (self.sent == 0 and self.closed and not cloud_voice.ready
+                and len(" ".join(self.pending)) >= self.MIN_SPLIT_CHARS):
+            head = self._gapless_opening()
+            if head:
+                return head
+        chunk = self.pending.pop(0)
+        while self.pending and len(chunk) + 1 + len(self.pending[0]) <= self.MAX_CHUNK_CHARS:
+            chunk += " " + self.pending.pop(0)
+        return chunk
+
+    # Making speech takes ~0.6 s per second of audio on this laptop, so the
+    # rest of a reply is ready in time if the opening is at least ~60% as long.
+    OPENING_SHARE = 0.6
+    MIN_OPENING_CHARS = 40
+    MIN_SPLIT_CHARS = 120   # shorter replies are quick to make whole: one smooth clip
+
+    def _gapless_opening(self) -> str | None:
+        """For a complete reply: the shortest run of opening sentences that
+        keeps playing while the rest is being made, so Astra starts talking
+        sooner without a pause between the two parts. A single long sentence
+        is split at a comma near its middle. None = say it all at once."""
+        if len(self.pending) == 1:
+            head, tail = split_long_opening(self.pending[0], min_words=18)
+            if tail and len(head) >= self.OPENING_SHARE * len(tail):
+                self.pending[0] = tail
+                return head
+            return None
+        total = len(" ".join(self.pending))
+        for k in range(1, len(self.pending)):
+            head = " ".join(self.pending[:k])
+            rest = total - len(head) - 1
+            if len(head) >= self.MIN_OPENING_CHARS and len(head) >= self.OPENING_SHARE * rest:
+                del self.pending[:k]
+                return head
+        return None
+
+    async def _run(self) -> None:
+        while True:
+            chunk = self._take_chunk()
+            if chunk is None:
+                if self.closed and not self.pending:
+                    return
+                self.more.clear()
+                await self.more.wait()
+                continue
+            if cloud_voice.ready and await self._stream_cloud(chunk):
+                continue
+            wav = await voice.speak(chunk) if voice.ready else None
+            if wav is None:
+                continue  # no voice on the server: the phone speaks the text itself
+            await self._send(chunk, wav)
+
+    async def _send(self, text: str, wav: bytes) -> None:
+        await self.session.send({"type": "reply_audio", "id": self.rid, "seq": self.sent,
+                                 "text": text, "audio": base64.b64encode(wav).decode()})
+        self.sent += 1
+
+    async def _stream_cloud(self, chunk: str) -> bool:
+        """Speaks `chunk` in OpenAI's voice, forwarding audio as it arrives.
+        False if it failed before any audio went out (use the local voice)."""
+        sent_any = False
+        try:
+            async for wav in cloud_voice.stream(chunk):
+                await self._send(chunk if not sent_any else "", wav)
+                sent_any = True
+        except CloudVoiceError:
+            return sent_any   # mid-reply failure: what was said stays said
+        return True
+
+
+async def say(session: Session, rid, text: str, title: str | None, kind: str = "reply_done") -> None:
+    """A complete, fixed reply (enrollment prompts, phone-side answers)."""
+    speech = Speech(session, rid)
+    await session.send({"type": "reply_delta", "id": rid, "text": text})
+    for sentence in split_sentences(text, final=True)[0]:
+        speech.add(sentence)
+    chunks = await speech.finish()
+    await session.send({"type": kind, "id": rid, "text": text, "title": title, "audio_chunks": chunks})
+
+
+async def answer(session: Session, msg: dict) -> None:
+    rid = msg.get("id")
+    text = str(msg.get("text") or "").strip()
+    if not text:
+        return
+    started = time.perf_counter()
+    embedding = await asyncio.to_thread(speakers.embed, decode_audio(msg))
+
+    # Learning a voice is a short scripted conversation, not a Gemini call.
+    enrollment = session.active_enrollment()
+    if enrollment or wants_enrollment(text):
+        if not speakers.ready:
+            await say(session, rid, "I can't learn voices yet; my voice recognition isn't running.", None)
+            return
+        if enrollment is None:
+            session.enrollment, session.enrollment_at = Enrollment(), time.time()
+            reply = session.enrollment.start()
+        else:
+            session.enrollment_at = time.time()
+            reply = enrollment.next(text, embedding, speakers)
+            if enrollment.done and enrollment.title in speakers.enrolled:
+                session.title, session.title_at = enrollment.title, time.time()
+        await say(session, rid, reply, session.title)
+        return
+
+    title = await who_is_speaking(session, embedding)
+    current_speaker.set(title)
+    use_title = session.title_due()
+    owners = [title, "household"] if title else []
+
+    # Short TV commands first (instant, no AI), then memory commands (remember,
+    # forget, notes, reminders).
+    reply = await tv_fast(text) or await commands.handle(text, title, session, brain, agent)
+    if reply:
+        spoken = with_title(reply, title) if use_title else reply
+        session.last_reply_at = time.time()
+        await say(session, rid, spoken, title)
+        await asyncio.to_thread(brain.log_turn, session.client, title, text, spoken, "astra")
+        return
+
+    # Recall: the memories most relevant to this question, and what's coming up.
+    if commands.asks_about_memory(text):
+        memories = await asyncio.to_thread(brain.all_for, owners, 40) if owners else []
+    else:
+        memories = await asyncio.to_thread(brain.recall, text, owners) if owners else []
+    upcoming = await asyncio.to_thread(brain.upcoming, owners) if owners else []
+    memory_text = "\n".join(f"- {m.text}" for m in memories)
+    reminder_text = "\n".join(f"- {commands.when(r.due)}: {r.text}" for r in upcoming)
+
+    speech = Speech(session, rid)
+    parts: list[str] = []
+    pending = ""
+    holding = asyncio.create_task(hold_on(session, rid, parts))
+    try:
+        async for delta in agent.stream_reply(session.conversation, text, title=title, use_title=use_title,
+                                              memories=memory_text, reminders=reminder_text,
+                                              lights=home_summary(),
+                                              day=day_watcher.day.summary() if day_watcher and title == "sir" else ""):
+            if not parts:
+                log.info("first words in %.2fs (%s)", time.perf_counter() - started, title or "unknown voice")
+            parts.append(delta)
+            await session.send({"type": "reply_delta", "id": rid, "text": delta})
+            sentences, pending = split_sentences(pending + delta)
+            for s in sentences:
+                speech.add(s)
+        for s in split_sentences(pending, final=True)[0]:
+            speech.add(s)
+        reply = "".join(parts).strip()
+        if not reply:
+            raise AgentError("empty")
+    except AgentError as e:
+        holding.cancel()
+        await speech.finish()
+        err = Speech(session, rid)
+        err.add(e.spoken)
+        chunks = await err.finish()
+        await session.send({"type": "reply_error", "id": rid, "error": e.code, "message": e.spoken,
+                            "audio_chunks": chunks})
+        return
+    holding.cancel()
+    chunks = await speech.finish()
+    session.conversation.add(text, reply)
+    session.last_reply_at = time.time()
+    await session.send({"type": "reply_done", "id": rid, "text": reply, "title": title, "audio_chunks": chunks})
+    await asyncio.to_thread(brain.log_turn, session.client, title, text, reply, agent.last_model)
+    # Learn from it in the background: lasting facts go into memory.
+    if title and len(text.split()) >= 4:
+        asyncio.create_task(learn(title, text, reply))
+
+
+async def hold_on(session: Session, rid, parts: list[str], after: float = 3.0) -> None:
+    """If the brain hasn't started answering after a few seconds, say "One
+    moment." so the silence doesn't feel broken. (Google's AI can be slow.)"""
+    await asyncio.sleep(after)
+    if parts or not (voice.ready or cloud_voice.ready):
+        return
+    wav = await voice.speak("One moment.") if voice.ready else await cloud_voice.speak("One moment.")
+    if wav and not parts:
+        await session.send({"type": "reply_audio", "id": rid, "seq": -1, "text": "One moment.",
+                            "audio": base64.b64encode(wav).decode()})
+
+
+async def learn(title: str, user: str, reply: str) -> None:
+    """Asks Gemini which lasting facts (if any) this exchange revealed."""
+    try:
+        owners = [title, "household", *(t for t in ("sir", "ma'am") if t != title)]
+        related = await asyncio.to_thread(brain.recall, user, owners, 8, 0.3)
+        ids = {m.id for m in related}
+        for f in await extract.facts(agent, title, user, reply, related):
+            await asyncio.to_thread(brain.add, f["owner"], f["text"], "conversation",
+                                    f["replaces"] if f["replaces"] in ids else None)
+    except Exception:
+        log.exception("learning from a conversation failed")
+
+
+COLOURS = {  # name: (hue, saturation) on the phone's colour wheel
+    "red": (0.0, 1.0), "orange": (0.07, 1.0), "amber": (0.09, 1.0), "yellow": (0.15, 1.0),
+    "green": (0.33, 1.0), "teal": (0.5, 0.9), "cyan": (0.52, 1.0), "blue": (0.62, 1.0),
+    "purple": (0.78, 1.0), "violet": (0.75, 0.9), "pink": (0.9, 0.7), "magenta": (0.85, 1.0),
+    "warm white": (0.08, 0.05), "white": (0.1, 0.05), "cool white": (0.6, 0.05),
+}
+MOODS = {  # matches the phone's mood buttons
+    "cozy": (0.07, 0.80, 0.45), "movie": (0.72, 0.75, 0.20),
+    "focus": (0.58, 0.12, 1.00), "daylight": (0.12, 0.05, 0.90),
+}
+
+SET_LIGHTS_TOOL = {"type": "function", "function": {
+    "name": "set_lights",
+    "description": ("Change the home's WiZ lights. Use it whenever someone asks for anything about the lights, "
+                    "including follow-ups that only make sense from the conversation ('back to cozy', 'a bit "
+                    "dimmer', 'now the other one'). Leave out anything that shouldn't change."),
+    "parameters": {"type": "object", "additionalProperties": False, "properties": {
+        "bulbs": {"type": "string", "description": "'all' (default), or one bulb's name, e.g. 'Bulb 1'"},
+        "on": {"type": "boolean", "description": "true to switch on, false to switch off"},
+        "mood": {"type": "string", "enum": list(MOODS), "description": "a preset scene"},
+        "color": {"type": "string", "enum": list(COLOURS)},
+        "brightness": {"type": "integer", "minimum": 5, "maximum": 100, "description": "percent"},
+    }},
+}}
+
+
+async def tool_set_lights(args: dict) -> dict:
+    """The brain's lights tool: applies the change and tells every phone."""
+    if lights is None or not lights.bulbs:
+        return {"ok": False, "error": "no lights are set up"}
+    names = {b.name.lower(): mac for mac, b in lights.bulbs.items()}
+    target = str(args.get("bulbs") or "all").lower()
+    macs = None if target in ("all", "both", "") else [names[target]] if target in names else None
+    if target not in ("all", "both", "") and macs is None:
+        return {"ok": False, "error": f"no bulb called {args.get('bulbs')}; bulbs are {', '.join(names)}"}
+    hue = sat = bright = None
+    if args.get("mood") in MOODS:
+        hue, sat, bright = MOODS[args["mood"]]
+    if args.get("color") in COLOURS:
+        hue, sat = COLOURS[args["color"]]
+    if isinstance(args.get("brightness"), (int, float)):
+        bright = max(5, min(100, args["brightness"])) / 100
+    on = args.get("on") if isinstance(args.get("on"), bool) else None
+    before = lights_summary()
+    state = await lights.apply(macs, on=on, hue=hue, saturation=sat, brightness=bright)
+    await hub.broadcast({"type": "lights_state", "bulbs": state})
+    ok = all(b["reachable"] for b in state)
+    return {"ok": ok,
+            "result": "Done, the change was applied just now." if ok else "Some bulbs didn't respond.",
+            "before": before, "now": lights_summary()}
+
+
+def home_summary() -> str:
+    """Lights and camera, for the brain's system prompt."""
+    return (lights_summary() + ("\n" + camera.summary() if camera else "") + "\n" + weather.summary()
+            + "\n" + spotify.summary() + "\n" + tv.summary())
+
+
+def lights_summary() -> str:
+    """'Bulb 1: on, red, 60%; Bulb 2: off' — for the brain's instructions."""
+    if lights is None or not lights.bulbs:
+        return "No lights set up."
+    def colour(b):
+        if b["saturation"] < 0.15:
+            return "white"
+        return min(COLOURS, key=lambda n: (abs(COLOURS[n][0] - b["hue"]) % 1.0) if COLOURS[n][1] > 0.5 else 9)
+    return "; ".join(f"{b['name']}: " + (f"on, {colour(b)}, {round(b['brightness'] * 100)}%" if b["on"] else "off")
+                     + ("" if b["reachable"] else " (not responding)") for b in lights.state())
+
+
+async def set_lights(msg: dict) -> None:
+    """A phone changed the lights: apply it and tell every phone the result."""
+    if lights is None:
+        return
+    def num(key):
+        v = msg.get(key)
+        return float(v) if isinstance(v, (int, float)) else None
+    on = msg.get("on") if isinstance(msg.get("on"), bool) else None
+    macs = msg.get("bulbs") if isinstance(msg.get("bulbs"), list) else None
+    state = await lights.apply(macs, on=on, hue=num("hue"), saturation=num("saturation"),
+                               brightness=num("brightness"))
+    await hub.broadcast({"type": "lights_state", "bulbs": state})
+
+
+async def tool_set_camera_mode(args: dict) -> dict:
+    """The brain's camera tool: HOME or AWAY."""
+    if camera is None:
+        return {"ok": False, "error": "no camera is set up"}
+    before = camera.mode
+    try:
+        state = await camera.set_mode(str(args.get("mode", "")))
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    return {"ok": True, "before": before, "now": state["mode"], "camera_online": state["online"]}
+
+
+NOT_FOR_YOU = {"ok": False, "error": f"Only {config.OWNER_NAME}'s recognised voice can hear their calendar and email."}
+
+
+async def tool_get_calendar(args: dict) -> dict:
+    """The brain's calendar tool: read-only, and only for the owner's voice."""
+    if current_speaker.get() != "sir":
+        return NOT_FOR_YOU
+    days = max(1, min(int(args.get("days") or 7), 14))
+    try:
+        events = await asyncio.to_thread(day_mod.read_calendar, days)
+    except Exception as e:
+        return {"ok": False, "error": day_mod._short(e)}
+    now = datetime.now().astimezone()
+    return {"ok": True, "events": [e.spoken(now) for e in events[:40]] or ["Nothing scheduled."]}
+
+
+async def tool_check_email(args: dict) -> dict:
+    """The brain's email tool: read-only, and only for the owner's voice."""
+    if current_speaker.get() != "sir":
+        return NOT_FOR_YOU
+    if day_watcher is None:
+        return {"ok": False, "error": "email isn't set up"}
+    day = day_watcher.day
+    if time.time() - day.updated > 120:
+        day = await day_watcher.refresh()
+    if day.mail_error:
+        return {"ok": False, "error": day.mail_error}
+    only = day_mod._kind((args.get("only") or "all").lower())
+    about = (args.get("about") or "").lower().strip()
+    mails = [m for m in day.mail
+             if (only == "all" or (only == "unread" and m.unread) or m.kind == only)
+             and (not about or about in f"{m.sender} {m.subject} {m.summary}".lower())]
+    return {"ok": True, "emails": [m.spoken() for m in mails[:12]] or ["No matching emails in the last 3 days."]}
+
+
+async def tool_get_todos(args: dict) -> dict:
+    """The brain's to-do list tool: only for the owner's voice."""
+    if current_speaker.get() != "sir":
+        return NOT_FOR_YOU
+    if day_watcher is None:
+        return {"ok": False, "error": "email isn't set up"}
+    day = day_watcher.day
+    if time.time() - day.updated > 120:
+        day = await day_watcher.refresh()
+    if day.mail_error:
+        return {"ok": False, "error": day.mail_error}
+    return {"ok": True, "todos": [t.spoken() for t in day.todos[:15]] or ["Nothing on the list."]}
+
+
+async def tool_mark_todo_done(args: dict) -> dict:
+    if current_speaker.get() != "sir":
+        return NOT_FOR_YOU
+    todo_id = str(args.get("id", "")).strip("[] ")
+    if not day_watcher or not day_watcher.mark_done(todo_id):
+        return {"ok": False, "error": f"no to-do with id {todo_id}"}
+    await hub.broadcast({"type": "priorities_state", "todos": day_watcher.day.todos_json()})
+    return {"ok": True, "left": len(day_watcher.day.todos)}
+
+
+# ---------------------------------------------------------------- reminders, timers, calendar, web
+
+def _speaker_owner() -> str | None:
+    return current_speaker.get()
+
+
+def _aware(iso: str) -> datetime | None:
+    """An ISO time from the brain, as an aware local time (a bare time counts as local)."""
+    from .memory import parse_when
+    return parse_when(str(iso).replace("Z", "+00:00"))
+
+
+async def copy_to_apple_reminders(owner, task: str, due) -> None:
+    """Also puts the owner's reminders in their Apple Reminders app (best effort;
+    Astra's own reminder is set either way)."""
+    if owner != "sir":
+        return
+    try:
+        await asyncio.to_thread(actions.add_todo, task, due, day_mod._accounts())
+    except Exception as e:
+        log.info("Apple Reminders copy skipped: %s", str(e)[:120])
+
+
+commands.on_reminder_added = copy_to_apple_reminders
+
+
+async def tool_add_reminder(args: dict) -> dict:
+    who = _speaker_owner()
+    if who is None:
+        return {"ok": False, "error": "I only set reminders for voices I recognise."}
+    task = str(args.get("task", "")).strip().rstrip(".")
+    due = _aware(args.get("when", ""))
+    if not task or due is None:
+        return {"ok": False, "error": "I need what to remind about and a valid time."}
+    if due <= datetime.now().astimezone():
+        return {"ok": False, "error": "That time has already passed; ask for another time."}
+    await asyncio.to_thread(brain.add_reminder, who, task, due)
+    await copy_to_apple_reminders(who, task, due)
+    return {"ok": True, "task": task, "when": commands.when(due)}
+
+
+async def tool_list_reminders(args: dict) -> dict:
+    who = _speaker_owner()
+    if who is None:
+        return {"ok": False, "error": "I only share reminders with voices I recognise."}
+    found = await asyncio.to_thread(brain.upcoming, [who, "household"], 15)
+    return {"ok": True, "reminders": [f"{commands.when(r.due)}: {r.text}" for r in found] or ["None."]}
+
+
+async def tool_cancel_reminder(args: dict) -> dict:
+    who = _speaker_owner()
+    if who is None:
+        return {"ok": False, "error": "I only change reminders for voices I recognise."}
+    gone = await asyncio.to_thread(brain.cancel_reminder, str(args.get("about", "")), [who, "household"])
+    return {"ok": True, "cancelled": gone.text} if gone else {"ok": False, "error": "No reminder like that."}
+
+
+async def tool_set_timer(args: dict) -> dict:
+    seconds = max(1, min(int(args.get("seconds") or 0), 86400))
+    t = timers.add(seconds, str(args.get("label", "")), _speaker_owner())
+    await hub.broadcast({"type": "timers", "items": timers.json()})
+    return {"ok": True, "timer": t.label or "timer", "length": actions.say_duration(seconds)}
+
+
+async def tool_list_timers(args: dict) -> dict:
+    return {"ok": True, "timers": [f"{t.label or 'Timer'}: {actions.say_duration(t.left())} left"
+                                   for t in timers.items] or ["No timers running."]}
+
+
+async def tool_cancel_timer(args: dict) -> dict:
+    t = timers.cancel(str(args.get("label", "")))
+    if t is None:
+        return {"ok": False, "error": "No matching timer is running."}
+    await hub.broadcast({"type": "timers", "items": timers.json()})
+    return {"ok": True, "stopped": t.label or "timer"}
+
+
+async def tool_add_calendar_event(args: dict) -> dict:
+    """Writes to the owner's calendar: their voice only; Astra has already asked them to confirm."""
+    if current_speaker.get() != "sir":
+        return {"ok": False, "error": f"Only {config.OWNER_NAME}'s recognised voice can change their calendar."}
+    title = str(args.get("title", "")).strip()
+    all_day = bool(args.get("all_day"))
+    start = _aware(args.get("start", ""))
+    if not title or start is None:
+        return {"ok": False, "error": "I need a title and a valid start time."}
+    if start < datetime.now().astimezone() - timedelta(hours=1) and not all_day:
+        return {"ok": False, "error": "That time has already passed."}
+    try:
+        name = await asyncio.to_thread(
+            actions.add_event, title, start, int(args.get("minutes") or 60), all_day,
+            str(args.get("location", "")), day_mod._accounts())
+    except Exception as e:
+        log.warning("add event failed: %s", e)
+        return {"ok": False, "error": day_mod._short(e)}
+    if day_watcher:
+        asyncio.create_task(day_watcher.refresh())   # show it on the Calendar page
+    return {"ok": True, "added": title, "calendar": name,
+            "when": "all day " + start.strftime("%A %b %d") if all_day else commands.when(start)}
+
+
+async def tool_web_search(args: dict) -> dict:
+    query = str(args.get("query", "")).strip()
+    if not query:
+        return {"ok": False, "error": "nothing to search for"}
+    try:
+        text = await actions.web_search(query)
+    except Exception as e:
+        log.warning("web search failed: %s", str(e)[:160])
+        return {"ok": False, "error": "I couldn't reach the internet just now."}
+    return {"ok": True, "answer": text or "Nothing useful came back."}
+
+
+async def announce(text: str) -> int:
+    """Says `text` in Astra's voice on every connected phone (timers and slow TV jobs use it)."""
+    wav = await cloud_voice.speak(text) if cloud_voice.ready else None
+    if wav is None and voice.ready:
+        wav = await voice.speak(text)
+    return await hub.broadcast({"type": "reminder", "id": 0, "text": text,
+                                "audio": base64.b64encode(wav).decode() if wav else None})
+
+
+async def timer_clock() -> None:
+    """Rings each timer when it runs out, and tells the phones when the list changes."""
+    last: list[str] = []
+    while True:
+        await asyncio.sleep(1)
+        try:
+            for t in timers.due():
+                await announce(f"Your {t.label} timer is done." if t.label else "Your timer is done.")
+            ids = [t["id"] for t in timers.json()]
+            if ids != last:
+                last = ids
+                await hub.broadcast({"type": "timers", "items": timers.json()})
+        except Exception:
+            log.exception("timer clock")
+
+
+async def weather_changed(now: dict) -> None:
+    await hub.broadcast({"type": "weather_state", **now})
+
+
+async def music_changed(state: dict) -> None:
+    await hub.broadcast({"type": "music_state", **state})
+
+
+# The phone gives up on a reply after about 20 s of silence; waking a TV can take longer.
+TV_PATIENCE_S = 11.0
+_tv_jobs: set[asyncio.Task] = set()
+PLAY_PATIENCE_S = 16.0   # finding a video and starting it takes longer, and the answer should be true
+STILL_WORKING = {"ok": True, "still_working": True,
+                 "note": "Not confirmed. Say you're still trying, never that it is playing or done."}
+
+
+async def patiently(job, seconds: float | None = None) -> tuple[bool, object]:
+    """(True, result) if the job ends in time. Otherwise it carries on by itself,
+    and Astra speaks up only if it fails."""
+    task = asyncio.ensure_future(job)
+    done, _ = await asyncio.wait({task}, timeout=TV_PATIENCE_S if seconds is None else seconds)
+    if done:
+        return True, task.result()
+
+    async def follow() -> None:
+        try:
+            result = await task
+            if isinstance(result, dict) and result.get("ok") is False:
+                await announce(str(result.get("error")))
+        except (TVError, SpotifyError) as e:
+            await announce(str(e))
+        except Exception:
+            log.exception("a slow TV job failed")
+
+    follower = asyncio.create_task(follow())
+    _tv_jobs.add(follower)
+    follower.add_done_callback(_tv_jobs.discard)
+    return False, None
+
+
+async def tv_do(action: str, value: str, level: int | None = None) -> str:
+    """Carries out a short TV command and returns what to say."""
+    if action == "power":
+        done, _ = await patiently(tv.power(value))
+        if value == "on":
+            return "The TV is on." if done else "Turning the TV on."
+        return "TV off." if done else "Turning the TV off."
+    if action == "key":
+        await tv.key(value)
+        return {"pause": "Paused.", "play": "Playing.", "home": "TV home."}.get(value, "Done.")
+    if value in ("mute", "unmute"):
+        await tv.mute(value == "mute")
+        return "TV muted." if value == "mute" else "TV unmuted."
+    if value == "level":
+        await tv.volume(level=level)
+        return f"TV volume {min(100, level or 0)}."
+    await tv.volume(value)
+    return f"TV volume {value}."
+
+
+async def tv_fast(text: str) -> str | None:
+    """A short TV command, done without the AI. None if the words aren't one."""
+    found = commands.tv_command(text)
+    if not found and commands.is_bare_media_command(text):
+        # "Pause" or "louder" on its own: ask the TV before deciding.
+        try:
+            found = commands.bare_tv_command(text, await tv.status(), bool(spotify.state.get("playing")))
+        except TVError:
+            return None
+    if not found:
+        return None
+    try:
+        return await tv_do(*found)
+    except TVError as e:
+        return str(e)
+
+
+async def tool_tv(args: dict) -> dict:
+    """The brain's TV tool."""
+    action = str(args.get("action", ""))
+
+    def number(key):
+        return int(args[key]) if isinstance(args.get(key), (int, float)) else None
+
+    async def work() -> dict:
+        if action == "status":
+            await tv.status()
+            return {"ok": True, "tv": tv.describe()}
+        if action == "power":
+            return {"ok": True, "power": await tv.power(str(args.get("state", "")))}
+        if action == "volume":
+            return {"ok": True, "volume": await tv.volume(args.get("direction"), number("steps"), number("level"))}
+        if action == "key":
+            keys = args.get("keys") if isinstance(args.get("keys"), list) else []
+            await tv.key(*keys)
+            return {"ok": True}
+        if action == "open_app":
+            await tv.ensure_on()
+            return {"ok": True, "opened": await tv.open_app(str(args.get("app", "")))}
+        if action == "play_youtube":
+            query = str(args.get("query") or "").strip()
+            if not query:
+                return {"ok": False, "error": "say what to play"}
+            return {"ok": True, **await tv.play_youtube(query, args.get("music") is not False)}
+        if action == "play_show":
+            title = str(args.get("title") or "").strip()
+            if not title:
+                return {"ok": False, "error": "say which show or film"}
+            return {"ok": True, **await tv.play_show(title, str(args.get("service") or "") or None)}
+        return {"ok": False, "error": f"unknown TV action {action!r}"}
+
+    try:
+        done, result = await patiently(work(), PLAY_PATIENCE_S if action == "play_youtube" else None)
+        return result if done else STILL_WORKING
+    except TVError as e:
+        return {"ok": False, "error": str(e)}
+
+
+async def music_on_tv(args: dict) -> dict:
+    """Spotify on the TV. Buttons go through the TV's remote; choosing a song
+    needs Astra signed in to the account the TV uses."""
+    action, query = str(args.get("action", "")), str(args.get("query") or "").strip()
+
+    async def play() -> dict:
+        await tv.ensure_on()
+        await tv.open_app("spotify")
+        if not spotify.signed_in:
+            return {"ok": False, "error": "Spotify is open on the TV, but I'm not connected to your Spotify "
+                                          "account yet, so pick the song on the TV."}
+        device = await spotify.tv_device()
+        return {"ok": True, "where": "TV", **await spotify.play_search(
+            query, str(args.get("kind") or "track"), device_id=device)}
+
+    try:
+        if action == "play" and query:
+            done, result = await patiently(play())
+            return result if done else STILL_WORKING
+        if action in ("play", "pause", "next", "previous"):
+            await tv.key(action)
+            return {"ok": True, "where": "TV"}
+        if action == "volume":
+            level, change = args.get("level"), args.get("level_change")
+            if isinstance(level, (int, float)):
+                return {"ok": True, "volume": await tv.volume(level=int(level))}
+            if isinstance(change, (int, float)) and change:
+                return {"ok": True, "volume": await tv.volume("up" if change > 0 else "down")}
+            return {"ok": False, "error": "give a level or a change"}
+        if action == "queue":
+            if not query:
+                return {"ok": False, "error": "say what to add"}
+            return {"ok": True, **await spotify.add_to_queue(query)}
+        if action == "status":
+            await spotify.refresh()
+            return {"ok": True, "now": spotify.summary(), "tv": tv.summary()}
+        return {"ok": False, "error": f"unknown music action {action!r}"}
+    except (TVError, SpotifyError) as e:
+        return {"ok": False, "error": str(e)}
+
+
+async def tool_music(args: dict) -> dict:
+    """The brain's music tool (Spotify on the display phone, or the TV)."""
+    action, query = str(args.get("action", "")), str(args.get("query") or "").strip()
+    if args.get("where") == "tv":
+        return await music_on_tv(args)
+    if not spotify.signed_in:
+        # No Spotify account here, so music means whatever the TV is playing.
+        if action == "play" and query:
+            return await tool_tv({"action": "play_youtube", "query": query})
+        if action in ("play", "pause", "next", "previous"):
+            return await music_on_tv(args)
+    try:
+        if action == "status":
+            await spotify.refresh()
+            return {"ok": True, "now": spotify.summary(), "up_next": [
+                f"{t['title']} by {t['artist']}" for t in spotify.state.get("queue", [])[:5]]}
+        if action == "play" and query:
+            return {"ok": True, **await spotify.play_search(query, str(args.get("kind") or "track"))}
+        if action == "queue":
+            if not query:
+                return {"ok": False, "error": "say what to add"}
+            return {"ok": True, **await spotify.add_to_queue(query)}
+        if action == "volume":
+            return await music_volume(args.get("level"), args.get("level_change"))
+        if action in ("play", "pause", "next", "previous"):
+            await spotify.control(action)
+            return {"ok": True, "now": spotify.summary()}
+        return {"ok": False, "error": f"unknown music action {action!r}"}
+    except SpotifyError as e:
+        return {"ok": False, "error": str(e)}
+
+
+async def music_volume(level, change) -> dict:
+    """Spotify can't set an iPhone's volume, so the display phone sets its own."""
+    level = int(level) if isinstance(level, (int, float)) else None
+    change = int(change) if isinstance(change, (int, float)) else None
+    if level is None and change is None:
+        return {"ok": False, "error": "give a level or a change"}
+    if spotify.state.get("volume_ok"):
+        base = spotify.state.get("volume") or 50
+        await spotify.control("volume", level=level if level is not None else base + change)
+        return {"ok": True}
+    sent = await hub.broadcast({"type": "music_volume", **({"level": level} if level is not None else {"change": change})})
+    return {"ok": bool(sent), "note": "the display phone sets its own volume"}
+
+
+async def day_changed(day) -> None:
+    await hub.broadcast({"type": "calendar_state", "events": day.calendar_json()})
+    await hub.broadcast({"type": "priorities_state", "todos": day.todos_json()})
+
+
+async def camera_state_changed(state: dict) -> None:
+    await hub.broadcast({"type": "camera_state", **state})
+
+
+async def camera_alert(message: str, snapshot: bytes | None) -> None:
+    """A person while AWAY: the phones show it too (the push goes out separately)."""
+    await hub.broadcast({"type": "camera_alert", "text": message})
+
+
+async def lights_watch() -> None:
+    """Finds bulbs (and their current IPs) and notices changes made elsewhere
+    (wall switch, WiZ app), keeping the phones' Lights pages up to date."""
+    last = None
+    while True:
+        try:
+            if lights is not None:
+                await lights.discover()
+                await lights.refresh()
+                state = lights.state()
+                if state != last:
+                    await hub.broadcast({"type": "lights_state", "bulbs": state})
+                    last = state
+        except Exception:
+            log.exception("lights watch")
+        await asyncio.sleep(30)
+
+
+async def reminder_clock() -> None:
+    """Says each reminder on the connected phones when it's due."""
+    while True:
+        await asyncio.sleep(10)
+        await deliver_due_reminders()
+
+
+async def deliver_due_reminders() -> None:
+    """Sends due reminders to every connected phone (kept until one is online)."""
+    if True:
+        try:
+            if not hub.sessions or brain is None:
+                return
+            for r in await asyncio.to_thread(brain.due_reminders):
+                title = r.owner if r.owner in ("sir", "ma'am") else None
+                task = r.text[0].upper() + r.text[1:]
+                if config.USE_TITLES and title:
+                    text = f"Reminder, {title}: {task}."
+                else:
+                    text = f"Hey, quick reminder: {r.text}."
+                wav = await cloud_voice.speak(text) if cloud_voice.ready else None
+                if wav is None and voice.ready:
+                    wav = await voice.speak(text)
+                sent = await hub.broadcast({"type": "reminder", "id": r.id, "text": text,
+                                            "audio": base64.b64encode(wav).decode() if wav else None})
+                if sent:
+                    await asyncio.to_thread(brain.mark_delivered, r.id)
+                    log.info("reminder delivered to %d phone(s): %s", sent, r.text)
+        except Exception:
+            log.exception("reminder clock")
+
+
+async def speak_for_phone(session: Session, msg: dict) -> None:
+    """The phone answered on its own (lights, time); add the title and voice."""
+    rid = msg.get("id")
+    text = str(msg.get("text") or "").strip()
+    if not text:
+        return
+    embedding = await asyncio.to_thread(speakers.embed, decode_audio(msg))
+    title = await who_is_speaking(session, embedding)
+    spoken = with_title(text, title) if session.title_due() else text
+    session.last_reply_at = time.time()
+    await say(session, rid, spoken, title)
+    heard = str(msg.get("heard") or "").strip()
+    if heard:
+        # So the brain knows what just happened ("turn it back to cozy" next).
+        session.conversation.add(heard, spoken)
+        await asyncio.to_thread(brain.log_turn, session.client, title, heard, spoken, "phone")
+
+
+async def handle(session: Session, msg: dict) -> None:
+    kind = msg.get("type")
+    if kind == "hello":
+        session.client = str(msg.get("client") or "unknown")
+        session.brief = msg.get("brief") is True
+        await session.send({
+            "type": "welcome",
+            "server": "astra-core",
+            "version": config.VERSION,
+            "brain": agent.available,
+            "voice": voice.ready,
+            "speakers": speakers.enrolled,
+            "message": "Astra's brain is online.",
+            # Names the phone's speech recognizer should expect (Tamil and Kannada songs).
+            "words": songs.phrases(),
+        })
+    elif kind == "ping":
+        await session.send({"type": "pong", "t": msg.get("t")})
+    elif kind == "utterance":
+        # Answer in the background so this phone can keep talking to us.
+        asyncio.create_task(answer(session, msg))
+    elif kind == "speak":
+        asyncio.create_task(speak_for_phone(session, msg))
+    elif kind == "lights":
+        asyncio.create_task(set_lights(msg))
+    elif kind == "debug":
+        # Measurements from the phone (e.g. each loud sound, for tuning clap detection).
+        fields = " ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}"
+                          for k, v in msg.items() if k != "type")
+        log.info("phone %s: %s", session.client, fields)
+    elif kind == "lights_get":
+        await session.send({"type": "lights_state", "bulbs": lights.state() if lights else []})
+        if camera:
+            await session.send({"type": "camera_state", **camera.state()})
+        if day_watcher:
+            await session.send({"type": "calendar_state", "events": day_watcher.day.calendar_json()})
+            await session.send({"type": "priorities_state", "todos": day_watcher.day.todos_json()})
+        if weather.now:
+            await session.send({"type": "weather_state", **weather.now})
+        await session.send({"type": "music_state", **spotify.public()})
+        await session.send({"type": "timers", "items": timers.json()})
+    elif kind == "timer_cancel":
+        timers.cancel(str(msg.get("label", "")))
+        await hub.broadcast({"type": "timers", "items": timers.json()})
+    elif kind == "music_control":
+        # Play/pause, skip, jump to a song in Up next, seek, from the Music page.
+        try:
+            await spotify.control(str(msg.get("action", "")), index=msg.get("index", 0),
+                                  position_ms=msg.get("position_ms", 0), on=msg.get("on"),
+                                  level=msg.get("level", 50))
+        except SpotifyError as e:
+            await session.send({"type": "music_state", **spotify.public(), "error": str(e)})
+    elif kind == "music_get":
+        if spotify.signed_in:
+            await spotify.refresh()
+        await session.send({"type": "music_state", **spotify.public()})
+    elif kind == "todo_done":
+        # Ticked off on the Priorities page (hides it in Astra; Gmail untouched).
+        if day_watcher and day_watcher.mark_done(str(msg.get("id", ""))):
+            await hub.broadcast({"type": "priorities_state", "todos": day_watcher.day.todos_json()})
+    elif kind == "camera_live":
+        # The phone asks to open (you agreed to lift privacy mode) or close the live view.
+        if camera:
+            if msg.get("on"):
+                session.watching_live = True
+                await camera.start_live()
+            else:
+                session.watching_live = False
+                await camera.stop_live()
+    elif kind == "camera_mode":
+        if camera and msg.get("mode") in ("home", "away"):
+            await camera.set_mode(msg["mode"])
+    else:
+        await session.send({"type": "error", "error": f"unknown message type: {kind!r}"})
+
+
+@app.websocket("/ws")
+async def websocket(ws: WebSocket) -> None:
+    await ws.accept()
+    session = Session(ws)
+    hub.join(session)
+    try:
+        while True:
+            raw = await ws.receive_text()
+            try:
+                msg = json.loads(raw)
+            except json.JSONDecodeError:
+                await session.send({"type": "error", "error": "invalid JSON"})
+                continue
+            await handle(session, msg)
+    except WebSocketDisconnect:
+        pass
+    finally:
+        hub.leave(session)
+        if session.watching_live and camera:
+            # The phone went away with the live view open: privacy goes back on.
+            await camera.stop_live()
+
+
+def run() -> None:
+    import uvicorn
+
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
+    uvicorn.run(app, host=config.HOST, port=config.PORT, ws_ping_interval=20, ws_ping_timeout=20,
+                ws_max_size=4 * 1024 * 1024)
+
+
+if __name__ == "__main__":
+    run()
