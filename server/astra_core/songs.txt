@@ -1,0 +1,285 @@
+# Tamil and Kannada names Astra should expect, one per line.
+#   Title | film or artist      a song (the part after | only helps the search)
+#   @Name                       a singer, composer, actor or film (phone hint only)
+#   =word                       an everyday word that turns up in song names (phone hint only)
+# Add your own in ~/astra-data/songs.txt on the laptop, in the same format.
+
+# --- Tamil songs ---
+Koodamela Koodavechi | Rummy
+Ranjithame | Varisu
+Iragai Poley | Naan Mahaan Alla
+Akkam Pakkam | Kireedam
+Kaavaalaa | Jailer
+Hukum | Jailer
+Arabic Kuthu | Beast
+Vaathi Coming | Master
+Rowdy Baby | Maari 2
+Why This Kolaveri Di | 3
+Kannazhaga | 3
+Po Nee Po | 3
+Enjoy Enjaami | Dhee Arivu
+Jimikki Ponnu | Varisu
+Naa Ready | Leo
+Badass | Leo
+Chaleya | Jawan
+Vaseegara | Minnale
+Munbe Vaa | Sillunu Oru Kaadhal
+New York Nagaram | Sillunu Oru Kaadhal
+Nenjukkul Peidhidum | Vaaranam Aayiram
+Ava Enna Enna | Vaaranam Aayiram
+Adiye Kolluthey | Vaaranam Aayiram
+Ennodu Nee Irundhaal | I
+Pookkale Satru Oyivedungal | I
+Mersalaayitten | I
+Kannaana Kanney | Viswasam
+Adchithooku | Viswasam
+Anbe En Anbe | Dhaam Dhoom
+Uyirin Uyire | Kaakha Kaakha
+Ondra Renda | Kaakha Kaakha
+Oru Maalai | Ghajini
+Suttum Vizhi | Ghajini
+Pachai Nirame | Alaipayuthey
+Snehithane | Alaipayuthey
+Evano Oruvan | Alaipayuthey
+Chinna Chinna Aasai | Roja
+Kadhal Rojave | Roja
+Uyire Uyire | Bombay
+Kannalane | Bombay
+Thalli Pogathey | Achcham Yenbadhu Madamaiyada
+Mannipaaya | Vinnaithaandi Varuvaayaa
+Hosanna | Vinnaithaandi Varuvaayaa
+Aaromale | Vinnaithaandi Varuvaayaa
+Omana Penne | Vinnaithaandi Varuvaayaa
+Anbil Avan | Vinnaithaandi Varuvaayaa
+Oru Deivam Thantha Poove | Kannathil Muthamittal
+Vellai Pookal | Kannathil Muthamittal
+Kangal Irandal | Subramaniyapuram
+Kadhal Sadugudu | Alaipayuthey
+Nila Kaigirathu | Indira
+Thendral Vanthu | Avatharam
+Ilaya Nila | Payanangal Mudivathillai
+Sundari Kannal | Thalapathi
+Rakkamma Kaiya Thattu | Thalapathi
+En Iniya Pon Nilave | Moodu Pani
+Mandram Vandha | Mouna Ragam
+Kanmani Anbodu | Gunaa
+Enna Solla Pogirai | Kandukondain Kandukondain
+Nenje Nenje | Ayan
+Vizhi Moodi | Ayan
+Anegan Danga Maari | Anegan
+Maari Thara Local | Maari
+Selfie Pulla | Kaththi
+Aaluma Doluma | Vedalam
+Surviva | Vivegam
+Neruppu Da | Kabali
+Petta Paraak | Petta
+Marana Mass | Petta
+Chilla Chilla | Thunivu
+Megham Karukatha | Thiruchitrambalam
+Thaai Kelavi | Thiruchitrambalam
+Mallipoo | Vendhu Thanindhathu Kaadu
+Ponni Nadhi | Ponniyin Selvan
+Alaikadal | Ponniyin Selvan
+Chola Chola | Ponniyin Selvan
+Aga Naga | Ponniyin Selvan 2
+Veera Raja Veera | Ponniyin Selvan 2
+Kutty Story | Master
+Verithanam | Bigil
+Singappenney | Bigil
+Sodakku Mela | Thaanaa Serndha Koottam
+Chellamma | Doctor
+So Baby | Doctor
+Bae | Don
+Private Party | Don
+Manasilaayo | Vettaiyan
+Matta | The GOAT
+Whistle Podu | The GOAT
+Hey Minnale | Amaran
+Golden Sparrow | Nilavuku En Mel Ennadi Kobam
+Kanimaa | Retro
+Pathikichu | Vidaamuyarchi
+Sawadeeka | Vidaamuyarchi
+Katchi Sera | Sai Abhyankkar
+Aasa Kooda | Sai Abhyankkar
+Pavazha Malli | Sai Abhyankkar
+Monica | Coolie
+Chikitu | Coolie
+Vazhithunaiye | Dragon
+Muththa Mazhai | Thug Life
+Jinguchaa | Thug Life
+Kadhaippoma | Oh My Kadavule
+Maruvaarthai | Enai Noki Paayum Thota
+Visiri | Enai Noki Paayum Thota
+High On Love | Pyaar Prema Kaadhal
+Kaathalae Kaathalae | 96
+Anthaathi | 96
+Idhazhin Oram | 3
+Yaanji | Vikram Vedha
+Pathala Pathala | Vikram
+Neethanae | Mersal
+Aalaporan Thamizhan | Mersal
+Maacho | Mersal
+En Jeevan | Theri
+Un Mela Oru Kannu | Rajini Murugan
+Oorum Blood | Dude
+Aeroplane | Paal Dabba
+Kali Valu | Paal Dabba
+
+# --- Kannada songs ---
+Singara Siriye | Kantara
+Varaha Roopam | Kantara
+Karma Song | Kantara
+Belageddu | Kirik Party
+Ninnindale | Milana
+Anisutide | Mungaru Male
+Mungaru Maleye | Mungaru Male
+Onde Ondu Sari | Mungaru Male
+Kunidu Kunidu Baare | Mungaru Male
+Usire Usire | Huchcha
+Bombe Helutaite | Raajakumara
+Karabuu | Pogaru
+Salaam Rocky Bhai | KGF
+Sidila Bharava | KGF
+Garbadhi | KGF
+Toofan | KGF Chapter 2
+Mehabooba | KGF Chapter 2
+Sulthana | KGF Chapter 2
+Ra Ra Rakkamma | Vikrant Rona
+Rajakumari | Vikrant Rona
+Open The Bottle | Avane Srimannarayana
+Hands Up | Avane Srimannarayana
+Neenaadena | Yuvarathnaa
+Power Of Youth | Yuvarathnaa
+Paathshala | Yuvarathnaa
+Kaanadante Maayavadanu | Chalisuva Modagalu
+Jotheyali Jotheyali | Geetha
+Santhosake | Geetha
+Huttidare Kannada | Aakasmika
+Naadamaya | Jeevana Chaitra
+Belli Rekke | Hoovu Hannu
+Gaganavu Ello | Gejje Pooje
+Baanallu Neene | Bayalu Daari
+Yaare Neenu Cheluve | Naanu Nanna Hendthi
+Premalokadinda | Premaloka
+Nee Sanihake | Maleyali Jotheyali
+Gaalipata | Gaalipata
+Minchagi Neenu Baralu | Gaalipata
+Aakasha Ishte Yakide | Gaalipata
+Ninna Gungalli | Chowka
+Alladsu Alladsu | Chowka
+Marali Manasaagide | Gentleman
+Paravashanadenu | Paramathma
+Kathlalli Karadige | Paramathma
+Hesaru Poorthi | Paramathma
+Thanmayaladenu | Paramathma
+Ee Sanje Yakagide | Geleya
+Hey Who Are You | Kirik Party
+Sapta Sagaradaache Ello | Sapta Sagaradaache Ello
+Nee Parichaya | Ninna Sanihake
+Dwapara | Krishnam Pranaya Sakhi
+Chinnamma | Krishnam Pranaya Sakhi
+Tagaru Banthu Tagaru | Tagaru
+Bul Bul Maathadu | Bul Bul
+Chuttu Chuttu | Raambo 2
+Yenammi Yenammi | Ayogya
+Ninagende Visheshavada | Sanju Weds Geetha
+Gaganave Baagi | Sanju Weds Geetha
+Ondu Malebillu | Chakravarthy
+
+# --- Singers, composers, actors, films ---
+@Anirudh Ravichander
+@A R Rahman
+@Ilaiyaraaja
+@Yuvan Shankar Raja
+@Harris Jayaraj
+@Santhosh Narayanan
+@D Imman
+@G V Prakash
+@Sid Sriram
+@Hiphop Tamizha
+@Sai Abhyankkar
+@Paal Dabba
+@Pradeep Kumar
+@Chinmayi
+@Shreya Ghoshal
+@S P Balasubrahmanyam
+@K S Chithra
+@Vijay Yesudas
+@Haricharan
+@Thalapathy Vijay
+@Rajinikanth
+@Kamal Haasan
+@Ajith Kumar
+@Suriya
+@Dhanush
+@Sivakarthikeyan
+@Vijay Sethupathi
+@Rashmika Mandanna
+@Vijay Prakash
+@Sanjith Hegde
+@Raghu Dixit
+@Arjun Janya
+@V Harikrishna
+@Ajaneesh Loknath
+@Ravi Basrur
+@Charan Raj
+@Hamsalekha
+@Rajesh Krishnan
+@Anuradha Bhat
+@All Ok
+@Chandan Shetty
+@Rajkumar
+@Puneeth Rajkumar
+@Shiva Rajkumar
+@Yash
+@Sudeep
+@Darshan
+@Rakshit Shetty
+@Rishab Shetty
+@Ganesh
+@Dhruva Sarja
+@Kantara
+@Raajakumara
+@Mungaru Male
+@Kirik Party
+@Varisu
+@Jailer
+@Ponniyin Selvan
+@Vinnaithaandi Varuvaayaa
+
+# --- Everyday words in song names ---
+=Kadhal
+=Kaadhal
+=Kanne
+=Kannamma
+=Uyire
+=Anbe
+=Nenje
+=Penne
+=Nilave
+=Mazhai
+=Thendral
+=Poove
+=Chellam
+=Thangamey
+=Machan
+=Thalaiva
+=Paattu
+=Kuthu
+=Isai
+=Preethi
+=Prema
+=Hrudaya
+=Manase
+=Cheluve
+=Hudugi
+=Huduga
+=Gelathi
+=Nanna
+=Ninna
+=Haadu
+=Maleye
+=Chinna
+=Muddu
+=Sihi
+=Kanasu
