@@ -21,7 +21,7 @@ class FakeAgent:
         self.error = error
         self.seen = []
 
-    async def stream_reply(self, conversation, text, title="sir", use_title=True, memories="", reminders="", lights="", day=""):
+    async def stream_reply(self, conversation, text, title="sir", use_title=True, memories="", reminders="", lights="", day="", lessons=""):
         self.memories_seen = getattr(self, "memories_seen", []) + [memories]
         self.seen.append((conversation.history(), text, title))
         self.use_title = getattr(self, "use_title_log", [])

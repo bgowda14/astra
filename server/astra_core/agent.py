@@ -76,7 +76,8 @@ class Conversation:
 
 def system_prompt(now: datetime | None = None, title: str | None = "sir",
                   notes: str | None = None, use_title: bool = True,
-                  memories: str = "", reminders: str = "", lights: str = "", day: str = "") -> str:
+                  memories: str = "", reminders: str = "", lights: str = "", day: str = "",
+                  lessons: str = "") -> str:
     """The persona (re-read each time, so edits to persona.md apply at once),
     who's speaking, what Astra knows about the household, and the current
     time. title=None means an unknown voice, which gets no household notes."""
@@ -104,6 +105,7 @@ def system_prompt(now: datetime | None = None, title: str | None = "sir",
                .replace("{{ADDRESS}}", address)
                .replace("{{KNOWLEDGE}}", notes_text)
                .replace("{{MEMORIES}}", (memories or "(Nothing relevant.)") if title else "(Hidden.)")
+               .replace("{{LESSONS}}", (lessons or "(None yet.)") if title else "(Hidden.)")
                .replace("{{REMINDERS}}", (reminders or "(None.)") if title else "(Hidden.)")
                .replace("{{LIGHTS}}", lights or "No lights set up.")
                .replace("{{DAY}}", day if (day and title == "sir") else
@@ -129,6 +131,7 @@ class Agent:
         # Things the brain can do in the home: {name: (OpenAI tool schema, async handler(args) -> dict)}.
         # Filled in by main.py (e.g. set_lights). Only the OpenAI brain uses them.
         self.tools: dict[str, tuple[dict, object]] = {}
+        self.on_tool = None   # called with (name, args) before each tool runs (main.py notes the turn's actions)
 
     @property
     def available(self) -> bool:
@@ -178,7 +181,7 @@ class Agent:
     async def stream_reply(self, conversation: Conversation, text: str,
                            title: str | None = "sir", use_title: bool = True,
                            memories: str = "", reminders: str = "", lights: str = "",
-                           day: str = "") -> AsyncIterator[str]:
+                           day: str = "", lessons: str = "") -> AsyncIterator[str]:
         """Yields reply text as Gemini produces it, addressing the speaker by
         `title` (None = unrecognised voice). If a model is overloaded, retired
         or too slow to start, quietly tries the next one."""
@@ -186,7 +189,7 @@ class Agent:
             raise AgentError("no_key")
 
         prompt = system_prompt(title=title, use_title=use_title, memories=memories, reminders=reminders,
-                               lights=lights, day=day)
+                               lights=lights, day=day, lessons=lessons)
 
         # Main brain: OpenAI (the user's paid credit). If it can't start an
         # answer (no credit left, outage, too slow), fall back to Gemini.
@@ -375,6 +378,8 @@ class Agent:
             args = json.loads(raw_args or "{}")
         except ValueError:
             return {"ok": False, "error": "arguments weren't valid JSON"}
+        if self.on_tool:
+            self.on_tool(name, args)
         try:
             log.info("brain uses %s %s", name, args)
             return await entry[1](args)

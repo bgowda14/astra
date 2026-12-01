@@ -1,5 +1,5 @@
 [Unit]
-Description=Astra watchdog (health checks, vault copy for Obsidian)
+Description=Astra watchdog (health checks)
 
 [Service]
 Type=oneshot

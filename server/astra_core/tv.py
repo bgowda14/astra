@@ -39,6 +39,9 @@ VOLUME_STEPS = 5          # what "TV volume up" means (the TV counts 0-100)
 QUICK_S = 8.0
 POWER_ON_S = 42.0         # the bridge itself gives up after 32 s
 LAUNCH_S = 30.0
+# How long to wait for the TV to report the video playing before answering anyway
+# (the rest of the check carries on in the background).
+CONFIRM_WAIT_S = 1.5
 SAME_SONG = 0.2           # how far behind the best match a result may be and still count
 # Uploads nobody means by "play <song>", unless they ask for one.
 _NOT_THE_SONG = ("cover", "karaoke", "reaction", "slowed", "reverb", "remix", "lofi", "lo-fi", "8d",
@@ -118,6 +121,7 @@ class TV:
         self._cast = cast
         self._skip = skip
         self.now: dict | None = None      # the bridge's last /api/now (None = unreachable)
+        self.on_failure = None            # async (text) -> None: says a late problem out loud (main.py)
 
     @property
     def url(self) -> str:
@@ -334,23 +338,52 @@ class TV:
         return pick_video(found, query)
 
     async def play_youtube(self, query: str, music: bool = True) -> dict:
-        video = await self.find_video(query, music)   # search first: no point waking the TV for nothing
+        """Finds the video while the TV gets ready (both take seconds, so they overlap),
+        starts it, and answers once the TV has taken it, without waiting for the picture.
+        If it then never starts, on_failure says so out loud."""
+        started = time.monotonic()
+        if self.is_on(await self.status()):
+            # Already on: get YouTube in front while the search runs.
+            search = asyncio.create_task(self.find_video(query, music))
+            try:
+                ready = await self._get_ready()
+            except BaseException:
+                search.cancel()
+                raise
+            video = await search
+        else:
+            # Off: search first, so a song that can't be found never wakes the TV.
+            video = await self.find_video(query, music)
+            ready = await self._get_ready()
+        log.info("youtube: search + TV ready in %.1fs", time.monotonic() - started)
+        channel = video.get("channel", "").removesuffix(" - Topic")
+        linked = ready["linked"]
+        cast = asyncio.create_task(self._cast(video["id"], self.address, **linked))
+        done, _ = await asyncio.wait({cast}, timeout=CONFIRM_WAIT_S)
+        if done:
+            try:
+                cast.result()
+            except youtube_cast.CastError as e:
+                raise TVError(self._cast_failed(video, bool(linked))) from e
+            log.info("youtube: playing after %.1fs", time.monotonic() - started)
+        else:
+            cast.add_done_callback(lambda task: self._late_failure(task, video, bool(linked), started))
+        return {"playing": video["title"], "channel": channel,
+                "on": "TizenTube on the TV" if linked else "YouTube on the TV"}
+
+    async def _get_ready(self) -> dict:
+        """TV on, and TizenTube (or YouTube) in front."""
         linked = self._linked()
         tizentube = youtube_cast.tizentube_id()
-        if not linked and (await self.app_state(tizentube)).get("visible"):
+        if linked:
+            woke = await self.ensure_on()
+            if not (await self.app_state(tizentube)).get("visible"):
+                await self._open_tizentube()
+            return {"linked": linked, "woke": woke}
+        if (await self.app_state(tizentube)).get("visible"):
             raise TVError("TizenTube is on the TV and I'm not linked to it yet, so I haven't played anything. "
                           "Link it once on Astra's TV link page, then ask again.")
         woke = await self.ensure_on()
-        channel = video.get("channel", "").removesuffix(" - Topic")
-        if linked:
-            if not (await self.app_state(tizentube)).get("visible"):
-                await self._open_tizentube()
-            try:
-                await self._cast(video["id"], self.address, **linked)
-            except youtube_cast.CastError as e:
-                raise TVError(f"I couldn't start {video['title']} in TizenTube. If TizenTube was reinstalled, "
-                              f"link it again on Astra's TV link page.") from e
-            return {"playing": video["title"], "channel": channel, "on": "TizenTube on the TV"}
         started = time.monotonic()
         try:
             await self.open_app("youtube")
@@ -359,12 +392,25 @@ class TV:
                 raise
             await asyncio.sleep(3)   # just woken: its apps take a moment
             await self.open_app("youtube")
-        try:
-            await self._cast(video["id"], self.address)
-        except youtube_cast.CastError as e:
-            raise TVError(f"I opened YouTube on the TV, but couldn't start the video. "
-                          f"Look for {video['title']} there.") from e
-        return {"playing": video["title"], "channel": channel, "on": "YouTube on the TV"}
+        return {"linked": {}, "woke": woke}
+
+    @staticmethod
+    def _cast_failed(video: dict, linked: bool) -> str:
+        if linked:
+            return (f"I couldn't start {video['title']} in TizenTube. If TizenTube was reinstalled, "
+                    f"link it again on Astra's TV link page.")
+        return f"I opened YouTube on the TV, but couldn't start the video. Look for {video['title']} there."
+
+    def _late_failure(self, task: asyncio.Task, video: dict, linked: bool, started: float) -> None:
+        if task.cancelled():
+            return
+        error = task.exception()
+        if error is None:
+            log.info("youtube: playing after %.1fs", time.monotonic() - started)
+            return
+        log.warning("youtube: never started (%s)", type(error).__name__)
+        if self.on_failure:
+            asyncio.get_running_loop().create_task(self.on_failure(self._cast_failed(video, linked)))
 
 
 TV_TOOL = {"type": "function", "function": {

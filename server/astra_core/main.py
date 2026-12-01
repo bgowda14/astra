@@ -31,7 +31,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import actions, commands, config, extract, knowledge, songs, storage
+from . import actions, commands, config, extract, knowledge, mcp_server, songs, storage, vault
 from .agent import Agent, AgentError, Conversation
 from .lights import Lights
 from .camera import Camera, SET_CAMERA_MODE_TOOL
@@ -99,6 +99,19 @@ tv = TV()  # the living-room TV, through the Couch TV bridge
 timers = actions.Timers()  # running countdowns
 # Who is talking in the reply being made right now (the tools check it).
 current_speaker: contextvars.ContextVar[str | None] = contextvars.ContextVar("speaker", default=None)
+current_text: contextvars.ContextVar[str] = contextvars.ContextVar("text", default="")
+# What the brain did during this turn ([(tool, args)]), so a correction next turn can be understood.
+turn_actions: contextvars.ContextVar[list | None] = contextvars.ContextVar("actions", default=None)
+
+
+def _note_action(name: str, args: dict) -> None:
+    done = turn_actions.get()
+    if done is not None:
+        done.append((name, args))
+
+
+def describe_actions(done: list | None) -> str:
+    return "; ".join(f"{name} {json.dumps(args, ensure_ascii=False)}" for name, args in (done or [])) or "none"
 
 
 def warm_memory() -> None:
@@ -117,12 +130,24 @@ async def lifespan(_: FastAPI):
     global brain, lights, camera, day_watcher
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     if brain is None:
+        try:   # the vault lives on the shared drive; Astra's earlier one moves there once
+            vault.ensure()
+            vault.move_old_vault(config.DATA_DIR / "vault")
+        except OSError as e:
+            log.warning("vault setup: %s", e)
         brain = Brain()
+    try:
+        mcp_server.token()   # Claude Code's key, made once
+    except OSError as e:
+        log.warning("mcp key: %s", e)
     from . import brainmap
     brainmap.brain_source = lambda: brain   # the live memory, for the /brain map
     private.brain_source = lambda: brain
     if lights is None:
         lights = Lights()
+    if hasattr(agent, "on_tool"):
+        agent.on_tool = _note_action
+    tv.on_failure = announce   # "it never started" is said out loud, even after Astra answered
     if hasattr(agent, "tools"):   # the OpenAI brain can act on the lights
         agent.tools["set_lights"] = (SET_LIGHTS_TOOL, tool_set_lights)
         agent.tools["set_camera_mode"] = (SET_CAMERA_MODE_TOOL, tool_set_camera_mode)
@@ -233,6 +258,7 @@ app.include_router(brainmap_router)
 
 from . import private  # noqa: E402  (private notes and search, /me/...)
 app.include_router(private.router)
+app.include_router(mcp_server.router)
 
 
 @app.get("/health")
@@ -539,6 +565,8 @@ class Session:
         self.watching_live = False   # this phone opened the camera's live view
         # "Remind me to call mum" with no time: wait for the time in the next answer.
         self.pending_reminder: str | None = None
+        # The last exchange with the brain (what was said and done), for learning from corrections.
+        self.last_exchange: tuple[str, str, str] | None = None
 
     def title_due(self) -> bool:
         """Use the title only at the start of a conversation, not in every reply."""
@@ -736,6 +764,8 @@ async def answer(session: Session, msg: dict) -> None:
 
     title = await who_is_speaking(session, embedding)
     current_speaker.set(title)
+    current_text.set(text)
+    turn_actions.set([])
     use_title = session.title_due()
     owners = [title, "household"] if title else []
 
@@ -755,7 +785,9 @@ async def answer(session: Session, msg: dict) -> None:
     else:
         memories = await asyncio.to_thread(brain.recall, text, owners) if owners else []
     upcoming = await asyncio.to_thread(brain.upcoming, owners) if owners else []
+    lessons = await asyncio.to_thread(brain.lessons_for, text, owners) if owners else []
     memory_text = "\n".join(f"- {m.text}" for m in memories)
+    lesson_text = "\n".join(f"- {m.text}" for m in lessons)
     reminder_text = "\n".join(f"- {commands.when(r.due)}: {r.text}" for r in upcoming)
 
     speech = Speech(session, rid)
@@ -765,7 +797,7 @@ async def answer(session: Session, msg: dict) -> None:
     try:
         async for delta in agent.stream_reply(session.conversation, text, title=title, use_title=use_title,
                                               memories=memory_text, reminders=reminder_text,
-                                              lights=home_summary(),
+                                              lights=home_summary(), lessons=lesson_text,
                                               day=day_watcher.day.summary() if day_watcher and title == "sir" else ""):
             if not parts:
                 log.info("first words in %.2fs (%s)", time.perf_counter() - started, title or "unknown voice")
@@ -794,9 +826,11 @@ async def answer(session: Session, msg: dict) -> None:
     session.last_reply_at = time.time()
     await session.send({"type": "reply_done", "id": rid, "text": reply, "title": title, "audio_chunks": chunks})
     await asyncio.to_thread(brain.log_turn, session.client, title, text, reply, agent.last_model)
-    # Learn from it in the background: lasting facts go into memory.
-    if title and len(text.split()) >= 4:
-        asyncio.create_task(learn(title, text, reply))
+    actions_now = describe_actions(turn_actions.get())
+    before, session.last_exchange = session.last_exchange, (text, reply, actions_now)
+    # Learn from it in the background: lasting facts go into memory, corrections become lessons.
+    if title and (len(text.split()) >= 4 or extract.sounds_like_feedback(text)):
+        asyncio.create_task(learn(title, text, reply, before, actions_now))
 
 
 async def hold_on(session: Session, rid, parts: list[str], after: float = 3.0) -> None:
@@ -811,15 +845,26 @@ async def hold_on(session: Session, rid, parts: list[str], after: float = 3.0) -
                             "audio": base64.b64encode(wav).decode()})
 
 
-async def learn(title: str, user: str, reply: str) -> None:
-    """Asks Gemini which lasting facts (if any) this exchange revealed."""
+async def learn(title: str, user: str, reply: str, before: tuple[str, str, str] | None = None,
+                actions: str = "none") -> None:
+    """Asks Gemini which lasting facts (if any) this exchange revealed, and, when it
+    sounds like a correction or a preference, what Astra should do differently."""
     try:
         owners = [title, "household", *(t for t in ("sir", "ma'am") if t != title)]
-        related = await asyncio.to_thread(brain.recall, user, owners, 8, 0.3)
-        ids = {m.id for m in related}
-        for f in await extract.facts(agent, title, user, reply, related):
-            await asyncio.to_thread(brain.add, f["owner"], f["text"], "conversation",
-                                    f["replaces"] if f["replaces"] in ids else None)
+        if len(user.split()) >= 4:
+            related = await asyncio.to_thread(brain.recall, user, owners, 8, 0.3)
+            ids = {m.id for m in related}
+            for f in await extract.facts(agent, title, user, reply, related):
+                await asyncio.to_thread(brain.add, f["owner"], f["text"], "conversation",
+                                        f["replaces"] if f["replaces"] in ids else None)
+        if extract.sounds_like_feedback(user):
+            prev_user, prev_reply, prev_actions = before or ("", "", "none")
+            known = await asyncio.to_thread(brain.lessons_for, f"{prev_user} {user}", owners, 8, 0.3)
+            ids = {m.id for m in known}
+            for lesson in await extract.lessons(agent, title, prev_user, prev_reply, prev_actions,
+                                                user, reply, actions, known):
+                await asyncio.to_thread(brain.add_lesson, lesson["owner"], lesson["text"], "correction",
+                                        lesson["replaces"] if lesson["replaces"] in ids else None)
     except Exception:
         log.exception("learning from a conversation failed")
 
@@ -1218,6 +1263,24 @@ async def tv_fast(text: str) -> str | None:
         return str(e)
 
 
+_last_song: dict[str, tuple[str, float]] = {}   # speaker -> (what they asked to play, when)
+SONG_FIX_S = 180
+
+
+def learn_song_fix(query: str) -> None:
+    """A new song asked for right after another, in words that sound like a
+    correction ("no, I meant Belageddu"): the first name was misheard, so remember
+    what it should have been."""
+    who = current_speaker.get()
+    if not who:
+        return
+    before = _last_song.get(who)
+    _last_song[who] = (query, time.time())
+    if before and time.time() - before[1] < SONG_FIX_S and extract.sounds_like_feedback(current_text.get()):
+        if songs.learn(before[0], query):
+            log.info("song correction learned for %s", who)
+
+
 async def tool_tv(args: dict) -> dict:
     """The brain's TV tool."""
     action = str(args.get("action", ""))
@@ -1244,6 +1307,7 @@ async def tool_tv(args: dict) -> dict:
             query = str(args.get("query") or "").strip()
             if not query:
                 return {"ok": False, "error": "say what to play"}
+            learn_song_fix(query)
             return {"ok": True, **await tv.play_youtube(query, args.get("music") is not False)}
         if action == "play_show":
             title = str(args.get("title") or "").strip()

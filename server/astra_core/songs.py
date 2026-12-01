@@ -7,7 +7,9 @@ An English speech recognizer writes these names the way they sound to it
 * whatever still comes out wrong is compared by sound with the same list.
 
 The list is songs.txt next to this file, plus songs.txt in Astra's data folder
-for names added at home. Everything here runs on the server.
+for names added at home. When someone corrects a song ("no, I meant
+Belageddu"), learn() adds a "> heard => meant" line there, so the same
+mishearing plays the right song next time. Everything here runs on the server.
 """
 
 from __future__ import annotations
@@ -25,6 +27,8 @@ log = logging.getLogger("astra.songs")
 BUILT_IN = Path(__file__).with_name("songs.txt")
 # How alike two names must sound before one is taken to mean the other.
 SAME_NAME = 0.8
+# How close something heard must be to a learned mishearing to be fixed the same way.
+LEARNED_SAME = 0.9
 # Shorter than this, too many different names sound alike.
 MIN_KEY = 6
 # Said around a name, never part of it.
@@ -90,7 +94,7 @@ def catalog() -> list[tuple[str, str]]:
     """(title, extra search words) for every song."""
     songs = []
     for line in _lines():
-        if line[0] in "@=":
+        if line[0] in "@=>":
             continue
         title, _, extra = line.partition("|")
         if title.strip():
@@ -117,12 +121,54 @@ def _title_sound(title: str) -> str:
     return sound(title)
 
 
+def _learned() -> list[tuple[str, str]]:
+    """(how it was heard, what was meant) from corrections: "> heard => meant" lines."""
+    pairs = []
+    for line in _read(config.DATA_DIR / "songs.txt"):
+        if line.startswith(">") and "=>" in line:
+            heard, _, meant = line[1:].partition("=>")
+            if heard.strip() and meant.strip():
+                pairs.append((heard.strip(), meant.strip()))
+    return pairs
+
+
+def _clean(query: str) -> str:
+    """The name itself, without "play", "the song", "on YouTube"…"""
+    return " ".join(re.sub(_FILLER.pattern, " ", query, flags=re.I).split()) or query.strip()
+
+
+def learn(heard: str, meant: str) -> bool:
+    """After "no, I meant …": next time `heard` plays `meant`. Saved in the data
+    folder's songs.txt (the name also helps the phone's recognizer)."""
+    heard_key, meant_name = sound(_clean(heard)), _clean(meant)
+    if len(heard_key) < MIN_KEY or not meant_name or likeness(heard_key, sound(meant_name)) >= 0.95:
+        return False
+    if any(likeness(heard_key, sound(h)) >= LEARNED_SAME and _clean(m).lower() == meant_name.lower()
+           for h, m in _learned()):
+        return False
+    lines = [f"> {_clean(heard)} => {meant_name}"]
+    if not any(likeness(sound(meant_name), _title_sound(t)) >= 0.95 for t, _ in catalog()):
+        lines.insert(0, meant_name)
+    path = config.DATA_DIR / "songs.txt"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "a", encoding="utf-8") as f:
+        if path.stat().st_size and not path.read_text(encoding="utf-8").endswith("\n"):
+            f.write("\n")
+        f.write("\n".join(lines) + "\n")
+    log.info("learned song: %r means %r", _clean(heard), meant_name)
+    return True
+
+
 def correct(query: str) -> str:
     """The query with a misheard song name put right ("Ranjit Tame" →
-    "Ranjithame Varisu"). Anything not close to a known name comes back as is."""
+    "Ranjithame Varisu"). Anything not close to a known name comes back as is.
+    Names learned from corrections win over everything else."""
     heard = sound(_FILLER.sub(" ", query.lower()))
     if len(heard) < MIN_KEY:
         return query
+    for was, meant in reversed(_learned()):   # the newest correction wins
+        if likeness(heard, sound(_FILLER.sub(" ", was.lower()))) >= LEARNED_SAME:
+            return meant
     best, score = None, 0.0
     for title, extra in catalog():
         key = _title_sound(title)

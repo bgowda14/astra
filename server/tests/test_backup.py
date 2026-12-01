@@ -42,6 +42,20 @@ def test_backup_goes_to_every_place_without_secrets(tmp_path):
     assert json.loads((d / "backup-status.json").read_text())["file"] == "astra-brain-2026-12-01.tar.gz"
 
 
+def test_big_files_in_the_vault_are_left_out(tmp_path, monkeypatch):
+    d = _data(tmp_path)
+    vault = tmp_path / "Astra Brain"
+    (vault / "02-Projects").mkdir(parents=True)
+    (vault / "02-Projects" / "Astra.md").write_text("# Astra")
+    (vault / "00-Inbox").mkdir()
+    (vault / "00-Inbox" / "video.mov").write_bytes(b"x" * 2_000_000)
+    monkeypatch.setattr(backup, "MAX_FILE_MB", 1)
+    backup.run(d, [tmp_path / "ssd"], T, vault_dir=vault)
+    with tarfile.open(tmp_path / "ssd" / "astra-brain-2026-12-01.tar.gz") as tar:
+        names = tar.getnames()
+    assert "vault/02-Projects/Astra.md" in names and "vault/00-Inbox/video.mov" not in names
+
+
 def test_only_the_newest_14_are_kept(tmp_path):
     d = _data(tmp_path)
     ssd = tmp_path / "ssd"
@@ -94,17 +108,3 @@ def test_watchdog_writes_each_problem_once_and_when_fixed(tmp_path):
     text = (d / "vault" / "00-Inbox" / "Brain-Alerts.md").read_text()
     assert text.count("PROBLEM: Astra is down") == 1 and "fixed: Astra is down" in text
     assert sent == ["Astra is down"]
-
-
-def test_vault_copy_keeps_obsidian_settings_and_drops_old_files(tmp_path):
-    src, dst = tmp_path / "vault", tmp_path / "copy"
-    (src / "Memories").mkdir(parents=True)
-    (src / "Memories" / "Sir.md").write_text("a")
-    (dst / ".obsidian").mkdir(parents=True)
-    (dst / ".obsidian" / "app.json").write_text("{}")
-    (dst / "Old.md").write_text("gone")
-    assert watchdog.mirror_vault(src, dst) == 1
-    assert (dst / "Memories" / "Sir.md").read_text() == "a"
-    assert (dst / ".obsidian" / "app.json").exists() and not (dst / "Old.md").exists()
-    assert (dst / watchdog.MIRROR_NOTE).exists()
-    assert watchdog.mirror_vault(src, dst) == 0

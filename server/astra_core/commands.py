@@ -2,6 +2,7 @@
 
     "remember that my car is a blue Civic"     -> stored as a memory
     "forget that I like oat milk"              -> that memory is dropped
+    "forget the lesson about songs"            -> that lesson is dropped
     "take a note: buy cat food"                -> added to the notes
     "remind me to call the dentist at 3"       -> a reminder, spoken when due
     "cancel the reminder about the dentist"    -> cancelled
@@ -17,6 +18,7 @@ from . import config, extract, knowledge
 from .memory import Brain, in_future, now
 
 _FORGET = re.compile(r"^(?:hey\s+)?(?:astra[,\s]+)?(?:please\s+)?forget\s+(?:that\s+|about\s+|the fact that\s+)?(?P<what>.+)$", re.I)
+_RULE = re.compile(r"^(?:the\s+|that\s+)?(?:lesson|rule)s?\s+(?:about|for|on)\s+(?P<what>.+)$", re.I)
 _NOTE = re.compile(r"^(?:hey\s+)?(?:astra[,\s]+)?(?:please\s+)?(?:take|make|add|write)\s+(?:a\s+)?note(?:\s+that)?[:,]?\s+(?P<what>.+)$"
                    r"|^note(?:\s+that)?[:,]\s*(?P<what2>.+)$", re.I)
 _REMIND = re.compile(r"\bremind\s+(?:me|us|him|her)\b", re.I)
@@ -142,7 +144,14 @@ async def handle(text: str, title: str | None, session, brain: Brain, agent) -> 
     if m:
         if not title:
             return "I'm sorry, I can only change memories for voices I recognise."
-        gone = await asyncio.to_thread(brain.forget, m.group("what"), owners)
+        what = m.group("what")
+        rule = _RULE.match(what)
+        if rule:   # "forget the lesson about songs": only the lessons
+            gone = await asyncio.to_thread(brain.forget_lesson, rule.group("what"), owners)
+            return "Done, I'll stop doing it that way." if gone else "I don't have a lesson like that."
+        gone = await asyncio.to_thread(brain.forget, what, owners)
+        if not gone:
+            gone = await asyncio.to_thread(brain.forget_lesson, what, owners)
         return "Done, I've forgotten that." if gone else "I don't have anything like that remembered."
 
     m = _NOTE.match(text.strip())

@@ -110,6 +110,8 @@ def memory_results(items: list[dict], limit: int = MEMORY_RESULTS, who: str = "T
             lines.append(f"{when} conversation. {who} said: {text} | You answered: {reply}")
         elif it.get("kind") == "note":
             lines.append(f"{when} note: {text}")
+        elif it.get("kind") == "lesson":
+            lines.append(f"{when} lesson (how they want things done): {text}")
         else:
             lines.append(f"{when} fact you learned: {text}")
     return lines

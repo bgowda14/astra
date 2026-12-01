@@ -1,7 +1,7 @@
 """Astra's second brain: everything it remembers, on this server's SSD.
 
     ~/astra-data/brain.db        SQLite: conversations, memories, notes, reminders
-    ~/astra-data/vault/          the same, as Obsidian-friendly Markdown
+    Astra Brain/05-Astra/        the same, as Obsidian-friendly Markdown (vault.py)
 
 Memories belong to a person ("sir", "ma'am") or to the whole household. Each
 has an embedding (a 384-number summary of its meaning, computed locally by a
@@ -29,6 +29,8 @@ log = logging.getLogger("astra.memory")
 OWNERS = ("sir", "ma'am", "household")
 RECALL_K = 6
 RECALL_MIN_SCORE = 0.5
+LESSONS_K = 4
+LESSON_MIN_SCORE = 0.45   # a little looser than facts: a lesson about "songs" should reach "play X"
 SAME_FACT_SCORE = 0.9      # a new fact this close to an old one replaces it
 SEARCH_MIN_SCORE = 0.6     # closeness in meaning that counts as a search result on its own
 SEARCH_NEAR_BEST = 0.12    # ...if also this near the closest one (drops stragglers)
@@ -52,6 +54,9 @@ CREATE TABLE IF NOT EXISTS reminders (
     due TEXT NOT NULL, delivered TEXT, cancelled INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS vectors (
     kind TEXT NOT NULL, ref INTEGER NOT NULL, embedding BLOB NOT NULL, PRIMARY KEY (kind, ref));
+CREATE TABLE IF NOT EXISTS lessons (
+    id INTEGER PRIMARY KEY, created TEXT NOT NULL, owner TEXT NOT NULL, text TEXT NOT NULL,
+    source TEXT NOT NULL, embedding BLOB NOT NULL, active INTEGER NOT NULL DEFAULT 1, replaced_by INTEGER);
 CREATE INDEX IF NOT EXISTS memories_owner ON memories(owner, active);
 CREATE INDEX IF NOT EXISTS reminders_due ON reminders(delivered, cancelled, due);
 """
@@ -106,10 +111,17 @@ class Embedder:
 
 
 class Brain:
-    def __init__(self, data_dir: Path | None = None, embedder=None) -> None:
+    def __init__(self, data_dir: Path | None = None, embedder=None, vault_dir: Path | None = None) -> None:
         self.data_dir = Path(data_dir or config.DATA_DIR)
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.vault = self.data_dir / "vault"
+        # Astra's own part of the vault (05-Astra on the shared drive); tests keep it in data_dir.
+        if vault_dir is not None:
+            self.vault = Path(vault_dir)
+        elif data_dir is None:
+            from . import vault
+            self.vault = vault.astra_dir()
+        else:
+            self.vault = self.data_dir / "vault"
         self.embedder = embedder or Embedder()
         self._lock = threading.RLock()
         self.db = sqlite3.connect(self.data_dir / "brain.db", check_same_thread=False)
@@ -208,6 +220,65 @@ class Brain:
             return []
         matrix = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows])
         scores = matrix @ vec
+        best = np.argsort(-scores)[:k]
+        return [Memory(rows[i]["id"], rows[i]["created"], rows[i]["owner"], rows[i]["text"], rows[i]["source"],
+                       float(scores[i])) for i in best if scores[i] >= min_score]
+
+    # --- lessons: how each person wants things done ----------------------------
+    # Learned from corrections ("no, I meant the Kannada one", "from now on…") and
+    # added to Astra's instructions whenever they're relevant to what's asked.
+
+    def add_lesson(self, owner: str, text: str, source: str = "correction", replaces: int | None = None) -> int:
+        if owner not in OWNERS:
+            owner = "household"
+        text = text.strip().rstrip(".") + "."
+        vec = self.embedder.documents([text])[0]
+        with self._lock:
+            if replaces is None:
+                twin = self._lesson_hits(vec, [owner], 1, SAME_FACT_SCORE)
+                replaces = twin[0].id if twin else None
+            cur = self.db.execute(
+                "INSERT INTO lessons (created, owner, text, source, embedding) VALUES (?,?,?,?,?)",
+                (now().isoformat(timespec="seconds"), owner, text, source, vec.tobytes()))
+            new_id = cur.lastrowid
+            if replaces:
+                self.db.execute("UPDATE lessons SET active=0, replaced_by=? WHERE id=?", (new_id, replaces))
+            self.db.commit()
+        log.info("lesson for %s (%s): %s", owner, source, text)
+        self._vault_lessons()
+        return new_id
+
+    def lessons_for(self, query: str, owners: list[str], k: int = LESSONS_K,
+                    min_score: float = LESSON_MIN_SCORE) -> list[Memory]:
+        """The lessons that apply to what's being asked, best first."""
+        if not owners or not query.strip():
+            return []
+        return self._lesson_hits(self.embedder.query(query), owners, k, min_score)
+
+    def all_lessons(self, owners: list[str], limit: int = 200) -> list[Memory]:
+        with self._lock:
+            rows = self.db.execute(
+                f"SELECT * FROM lessons WHERE active=1 AND owner IN ({','.join('?' * len(owners))}) "
+                "ORDER BY id DESC LIMIT ?", (*owners, limit))
+            return [Memory(r["id"], r["created"], r["owner"], r["text"], r["source"]) for r in rows]
+
+    def forget_lesson(self, about: str, owners: list[str]) -> Memory | None:
+        hits = self.lessons_for(about, owners, k=1, min_score=0.6)
+        if not hits:
+            return None
+        with self._lock:
+            self.db.execute("UPDATE lessons SET active=0 WHERE id=?", (hits[0].id,))
+            self.db.commit()
+        self._vault_lessons()
+        return hits[0]
+
+    def _lesson_hits(self, vec: np.ndarray, owners: list[str], k: int, min_score: float) -> list[Memory]:
+        with self._lock:
+            rows = list(self.db.execute(
+                f"SELECT * FROM lessons WHERE active=1 AND owner IN ({','.join('?' * len(owners))})", owners))
+        if not rows:
+            return []
+        scores = np.stack([np.frombuffer(r["embedding"], dtype=np.float32) for r in rows]) @ vec
         best = np.argsort(-scores)[:k]
         return [Memory(rows[i]["id"], rows[i]["created"], rows[i]["owner"], rows[i]["text"], rows[i]["source"],
                        float(scores[i])) for i in best if scores[i] >= min_score]
@@ -320,6 +391,8 @@ class Brain:
                 f"WHERE c.speaker IN ({marks})", owners)]
             rows += [("memory", r["id"], r["created"], r["text"], "", r["embedding"]) for r in self.db.execute(
                 f"SELECT * FROM memories WHERE active=1 AND owner IN ({marks})", owners)]
+            rows += [("lesson", r["id"], r["created"], r["text"], "", r["embedding"]) for r in self.db.execute(
+                f"SELECT * FROM lessons WHERE active=1 AND owner IN ({marks})", owners)]
         rows = [row for row in rows if _in_range(row[2], start, end)]
         meanings = [float(np.frombuffer(row[-1], dtype=np.float32) @ vec) for row in rows]
         floor = max(SEARCH_MIN_SCORE, max(meanings, default=0.0) - SEARCH_NEAR_BEST)
@@ -426,6 +499,20 @@ class Brain:
                     f"- {m.text} _(learned {m.created[:10]}, {'told' if m.source == 'told' else 'from conversation'})_\n"
                     for m in reversed(items)]
                 (folder / f"{name}.md").write_text("".join(lines), encoding="utf-8")
+        except OSError as e:
+            log.warning("vault write failed: %s", e)
+
+    def _vault_lessons(self) -> None:
+        try:
+            lines = ["# Lessons\n\nHow each of you wants things done, learned from your corrections. "
+                     "Written by Astra: to drop one, say \"forget the lesson about …\".\n"]
+            for owner, name in (("sir", "Sir"), ("ma'am", "Ma'am"), ("household", "Everyone")):
+                items = self.all_lessons([owner])
+                if items:
+                    lines.append(f"\n## {name}\n\n")
+                    lines += [f"- {m.text} _(learned {m.created[:10]}, {m.source})_\n" for m in reversed(items)]
+            self.vault.mkdir(parents=True, exist_ok=True)
+            (self.vault / "Lessons.md").write_text("".join(lines), encoding="utf-8")
         except OSError as e:
             log.warning("vault write failed: %s", e)
 

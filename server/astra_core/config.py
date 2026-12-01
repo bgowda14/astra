@@ -45,9 +45,13 @@ CAT_RECORDINGS_CAP_GB = float(os.getenv("ASTRA_CAT_RECORDINGS_CAP_GB", "30"))
 BACKUP_DIRS = [Path(p.strip()).expanduser() for p in os.getenv(
     "ASTRA_BACKUP_DIRS", "~/astra-data/backups,/mnt/entertainment/Astra/Backups").split(",") if p.strip()]
 BACKUP_KEEP = int(os.getenv("ASTRA_BACKUP_KEEP", "14"))
-# A read-only copy of the Markdown vault on the shared drive, so the Mac can
-# open it in Obsidian (refreshed every 10 minutes by the watchdog).
-VAULT_MIRROR_DIR = Path(os.getenv("ASTRA_VAULT_MIRROR_DIR", str(SHARED_DIR / "Astra Brain"))).expanduser()
+# The second brain's vault: one folder of Markdown on the shared drive, opened
+# on the Mac in Obsidian. You write in Projects, Ideas and Inbox; Astra writes
+# its own part (conversations, memories, lessons) in 05-Astra.
+VAULT_DIR = Path(os.getenv("ASTRA_VAULT_DIR", str(SHARED_DIR / "Astra Brain"))).expanduser()
+# Claude Code (and other agents) reach the brain at /mcp with this key, kept in
+# ~/astra-data/mcp-token (made on first start). Empty file = /mcp switched off.
+MCP_TOKEN_FILE = DATA_DIR / "mcp-token"
 
 # Camera (M7): Frigate + Mosquitto + ntfy on this laptop (server/deploy/camera).
 CAMERA_NAME = os.getenv("ASTRA_CAMERA_NAME", "room")

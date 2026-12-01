@@ -146,8 +146,9 @@ async def test_youtube_falls_back_to_yt_dlp(bridge, monkeypatch, key, status):
 
 
 @pytest.mark.asyncio
-async def test_nothing_found_leaves_the_tv_alone(bridge, monkeypatch):
+async def test_nothing_found_never_wakes_the_tv(bridge, monkeypatch):
     monkeypatch.setenv("YOUTUBE_API_KEY", "")
+    bridge.power = "off"
 
     async def nothing(query):
         return []
@@ -155,7 +156,57 @@ async def test_nothing_found_leaves_the_tv_alone(bridge, monkeypatch):
     made = tvmod.TV(transport=httpx.MockTransport(bridge), search_fallback=nothing)
     with pytest.raises(tvmod.TVError, match="couldn't find"):
         await made.play_youtube("zzzz")
-    assert not bridge.calls
+    assert [c[1] for c in bridge.calls] == ["/api/now"]      # looked, touched nothing
+
+
+@pytest.mark.asyncio
+async def test_search_and_getting_youtube_ready_overlap_when_the_tv_is_on(bridge, monkeypatch):
+    monkeypatch.setenv("YOUTUBE_API_KEY", "")
+    order = []
+
+    async def slow_search(query):
+        order.append("search starts")
+        await asyncio.sleep(0.05)
+        order.append("search ends")
+        return [{"id": VIDEO, "title": "Tum Hi Ho", "channel": "Arijit Singh"}]
+
+    async def cast(video_id, address):
+        order.append("cast")
+
+    real_open = tvmod.TV.open_app
+
+    async def open_app(self, app):
+        order.append("open youtube")
+        return await real_open(self, app)
+
+    monkeypatch.setattr(tvmod.TV, "open_app", open_app)
+    made = tvmod.TV(transport=httpx.MockTransport(bridge), search_fallback=slow_search, cast=cast)
+    await made.play_youtube("Tum Hi Ho")
+    assert order.index("open youtube") < order.index("search ends") < order.index("cast")
+
+
+@pytest.mark.asyncio
+async def test_answers_before_the_tv_confirms_and_reports_a_late_failure(bridge, monkeypatch):
+    monkeypatch.setenv("YOUTUBE_API_KEY", "")
+    monkeypatch.setattr(tvmod, "CONFIRM_WAIT_S", 0.01)
+    said = []
+
+    async def search(query):
+        return [{"id": VIDEO, "title": "Tum Hi Ho", "channel": "Arijit Singh"}]
+
+    async def never_starts(video_id, address):
+        await asyncio.sleep(0.05)
+        raise youtube_cast.CastError("the TV never reported the video")
+
+    async def say(text):
+        said.append(text)
+
+    made = tvmod.TV(transport=httpx.MockTransport(bridge), search_fallback=search, cast=never_starts)
+    made.on_failure = say
+    result = await made.play_youtube("Tum Hi Ho")
+    assert result["playing"] == "Tum Hi Ho" and said == []
+    await asyncio.sleep(0.1)
+    assert said and "couldn't start the video" in said[0]
 
 
 def test_a_cover_is_fine_when_asked_for():

@@ -4,7 +4,7 @@
 
 Each run makes one file, astra-brain-YYYY-MM-DD.tar.gz, holding:
     brain.db     a consistent snapshot (SQLite's own backup, safe while Astra runs)
-    vault/       the Markdown copy of conversations, memories, notes, reminders
+    vault/       the whole vault (Astra Brain on the shared drive; files over 25 MB left out)
     knowledge/   the profile and other files you wrote
     *.json/.txt  small settings (lights, pronunciations, songs, ...)
 
@@ -31,7 +31,8 @@ log = logging.getLogger("astra.backup")
 
 KEEP = config.BACKUP_KEEP
 PREFIX = "astra-brain-"
-FOLDERS = ("vault", "knowledge")
+FOLDERS = ("knowledge",)
+MAX_FILE_MB = 25
 SMALL_FILES = ("lights.json", "pronunciations.json", "songs.txt", "camera.json", "todos-done.json",
                "tv_screen.json")
 STATUS = "backup-status.json"
@@ -48,7 +49,12 @@ def _snapshot_db(src: Path, dst: Path) -> None:
         source.close()
 
 
-def make_archive(data_dir: Path, out: Path) -> None:
+def _small(info: tarfile.TarInfo) -> tarfile.TarInfo | None:
+    """Leaves out very big files (videos, disk images) dropped into the vault."""
+    return None if info.isfile() and info.size > MAX_FILE_MB * 1_000_000 else info
+
+
+def make_archive(data_dir: Path, out: Path, vault_dir: Path | None = None) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         with tarfile.open(out, "w:gz") as tar:
             db = data_dir / "brain.db"
@@ -56,6 +62,9 @@ def make_archive(data_dir: Path, out: Path) -> None:
                 snap = Path(tmp) / "brain.db"
                 _snapshot_db(db, snap)
                 tar.add(snap, arcname="brain.db")
+            vault_dir = vault_dir or data_dir / "vault"
+            if vault_dir.is_dir():
+                tar.add(vault_dir, arcname="vault", filter=_small)
             for name in FOLDERS:
                 if (data_dir / name).is_dir():
                     tar.add(data_dir / name, arcname=name)
@@ -88,8 +97,11 @@ def _disk_missing(target: Path) -> bool:
     return True
 
 
-def run(data_dir: Path | None = None, targets: list[Path] | None = None, today: datetime | None = None) -> dict:
-    data_dir = Path(data_dir or config.DATA_DIR)
+def run(data_dir: Path | None = None, targets: list[Path] | None = None, today: datetime | None = None,
+        vault_dir: Path | None = None) -> dict:
+    if data_dir is None:
+        data_dir, vault_dir = config.DATA_DIR, vault_dir or config.VAULT_DIR
+    data_dir = Path(data_dir)
     targets = targets if targets is not None else config.BACKUP_DIRS
     today = today or datetime.now().astimezone()
     name = f"{PREFIX}{today:%Y-%m-%d}.tar.gz"
@@ -98,7 +110,7 @@ def run(data_dir: Path | None = None, targets: list[Path] | None = None, today: 
     with tempfile.TemporaryDirectory() as tmp:
         archive = Path(tmp) / name
         try:
-            make_archive(data_dir, archive)
+            make_archive(data_dir, archive, vault_dir)
         except Exception as e:  # noqa: BLE001 - reported, never crashes the timer silently
             result["error"] = f"could not build the backup: {e}"
             _save_status(data_dir, result)
