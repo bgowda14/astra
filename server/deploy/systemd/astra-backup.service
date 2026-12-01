@@ -1,0 +1,9 @@
+[Unit]
+Description=Astra second-brain backup (SSD + hard disk, newest 14 kept)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/astra/server
+EnvironmentFile=-%h/astra/server/.env
+ExecStart=%h/.local/bin/uv run --no-dev python -m astra_core.backup
+Nice=10

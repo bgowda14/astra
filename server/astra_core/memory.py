@@ -299,9 +299,11 @@ class Brain:
                     break
         return done
 
-    def search(self, query: str, owners: list[str], limit: int = 30) -> list[dict]:
+    def search(self, query: str, owners: list[str], limit: int = 30,
+               start: datetime | None = None, end: datetime | None = None) -> list[dict]:
         """Notes, remembered facts and past conversations matching `query` by meaning
-        or by its words, best first. Only the given people's own (and shared) items."""
+        or by its words, best first. Only the given people's own (and shared) items,
+        and only from start..end when given."""
         query = query.strip()
         if not query or not owners:
             return []
@@ -318,6 +320,7 @@ class Brain:
                 f"WHERE c.speaker IN ({marks})", owners)]
             rows += [("memory", r["id"], r["created"], r["text"], "", r["embedding"]) for r in self.db.execute(
                 f"SELECT * FROM memories WHERE active=1 AND owner IN ({marks})", owners)]
+        rows = [row for row in rows if _in_range(row[2], start, end)]
         meanings = [float(np.frombuffer(row[-1], dtype=np.float32) @ vec) for row in rows]
         floor = max(SEARCH_MIN_SCORE, max(meanings, default=0.0) - SEARCH_NEAR_BEST)
         found = []
@@ -329,6 +332,24 @@ class Brain:
                               {"kind": kind, "id": ref, "at": at, "text": text, "reply": reply}))
         found.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return [item[2] for item in found[:limit]]
+
+    def between(self, owners: list[str], start: datetime, end: datetime, limit: int = 40) -> list[dict]:
+        """Everything said, noted or learned from start to end, oldest first
+        ("what did we talk about yesterday?"). Only the given people's items."""
+        if not owners:
+            return []
+        marks = ",".join("?" * len(owners))
+        with self._lock:
+            rows = [{"kind": "chat", "id": r["id"], "at": r["t"], "text": r["user"], "reply": r["astra"]}
+                    for r in self.db.execute(f"SELECT * FROM conversations WHERE speaker IN ({marks})", owners)]
+            rows += [{"kind": "note", "id": r["id"], "at": r["created"], "text": r["text"], "reply": ""}
+                     for r in self.db.execute(
+                         f"SELECT * FROM notes WHERE owner IS NULL OR owner IN ({marks})", owners)]
+            rows += [{"kind": "memory", "id": r["id"], "at": r["created"], "text": r["text"], "reply": ""}
+                     for r in self.db.execute(
+                         f"SELECT * FROM memories WHERE active=1 AND owner IN ({marks})", owners)]
+        found = sorted((r for r in rows if _in_range(r["at"], start, end)), key=lambda r: r["at"])
+        return found[-limit:]
 
     # --- reminders -------------------------------------------------------------
 
@@ -451,6 +472,15 @@ class Brain:
         marker.write_text(now().isoformat())
         if old_logs:
             log.info("imported %d old conversation files into brain.db", len(old_logs))
+
+
+def _in_range(at: str, start: datetime | None, end: datetime | None) -> bool:
+    if start is None and end is None:
+        return True
+    t = parse_when(at)
+    if t is None:
+        return False
+    return (start is None or t >= start) and (end is None or t < end)
 
 
 def parse_when(iso: str) -> datetime | None:

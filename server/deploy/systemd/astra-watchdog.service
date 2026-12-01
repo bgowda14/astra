@@ -1,0 +1,9 @@
+[Unit]
+Description=Astra watchdog (health checks, vault copy for Obsidian)
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/astra/server
+EnvironmentFile=-%h/astra/server/.env
+ExecStart=%h/.local/bin/uv run --no-dev python -m astra_core.watchdog
+Nice=10

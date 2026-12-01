@@ -140,6 +140,7 @@ async def lifespan(_: FastAPI):
         agent.tools["cancel_timer"] = (actions.CANCEL_TIMER_TOOL, tool_cancel_timer)
         agent.tools["add_calendar_event"] = (actions.ADD_EVENT_TOOL, tool_add_calendar_event)
         agent.tools["web_search"] = (actions.WEB_SEARCH_TOOL, tool_web_search)
+        agent.tools["search_memory"] = (actions.SEARCH_MEMORY_TOOL, tool_search_memory)
     if day_watcher is None:
         day_watcher = day_mod.DayWatcher(on_change=day_changed)
     if camera is None:
@@ -1089,6 +1090,30 @@ async def tool_web_search(args: dict) -> dict:
         log.warning("web search failed: %s", str(e)[:160])
         return {"ok": False, "error": "I couldn't reach the internet just now."}
     return {"ok": True, "answer": text or "Nothing useful came back."}
+
+
+async def tool_search_memory(args: dict) -> dict:
+    """Old conversations, notes and facts. Each voice searches only its own (and
+    the household's); an unrecognised voice searches nothing."""
+    who = _speaker_owner()
+    if who is None:
+        return {"ok": False, "error": "I only search my memory for voices I recognise."}
+    query = str(args.get("query", "") or "").strip()
+    span = actions.day_range(str(args.get("from_date", "") or ""), str(args.get("to_date", "") or ""))
+    if span is None:
+        return {"ok": False, "error": "Dates must look like 2026-11-30."}
+    start, end = span
+    owners = [who, "household"]
+    if query:
+        found = await asyncio.to_thread(brain.search, query, owners, actions.MEMORY_RESULTS, start, end)
+    elif start or end:
+        found = await asyncio.to_thread(brain.between, owners, start or datetime.min.astimezone(),
+                                        end or datetime.now().astimezone() + timedelta(minutes=1),
+                                        actions.MEMORY_DAY_RESULTS)
+    else:
+        return {"ok": False, "error": "Tell me what to look for, or which day."}
+    lines = actions.memory_results(found, actions.MEMORY_DAY_RESULTS if not query else actions.MEMORY_RESULTS)
+    return {"ok": True, "found": lines} if lines else {"ok": True, "found": [], "note": "Nothing matching."}
 
 
 async def announce(text: str) -> int:

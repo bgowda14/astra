@@ -4,6 +4,7 @@
 - timers:     set_timer / list_timers / cancel_timer  (a countdown on the display)
 - calendar:   add_calendar_event  (writes to iCloud; Astra confirms with you first)
 - web:        web_search  (a live look-up; only the question leaves the house)
+- memory:     search_memory  (old conversations, notes and facts, searched on this server)
 
 The handlers live in main.py, next to the other tools; this file holds the
 schemas, the timer list and the calendar / web helpers so they can be tested.
@@ -78,6 +79,51 @@ WEB_SEARCH_TOOL = _fn(
      "have changed, anything you're not sure of. Send only a short search question: never names, addresses, "
      "emails, numbers or anything private about the household."),
     {"query": {"type": "string"}}, ["query"])
+
+SEARCH_MEMORY_TOOL = _fn(
+    "search_memory",
+    ("Search your own long-term memory: every past conversation with this person, their notes, and the facts "
+     "you've learned. Use it whenever they ask about something from before that isn't already in front of you "
+     "('what did I say about the dentist?', 'what was that restaurant I mentioned?', 'what did we talk about "
+     "yesterday?', 'did I note down the wifi password?'), and ALWAYS before saying you don't remember. "
+     "Give a short topic as query, and/or a date range for questions about a time. Answer from what it "
+     "finds, mentioning when it was said if that helps; if it finds nothing, say you couldn't find it."),
+    {"query": {"type": "string", "description": "What to look for, a few words: 'dentist appointment'. "
+                                                 "Empty to list everything in the date range."},
+     "from_date": {"type": "string", "description": "Optional first day, YYYY-MM-DD (e.g. yesterday's date)."},
+     "to_date": {"type": "string", "description": "Optional last day, YYYY-MM-DD (same as from_date for one day)."}},
+    [])
+
+MEMORY_RESULTS = 8          # search hits: enough to answer, small enough to stay quick
+MEMORY_DAY_RESULTS = 20     # "what did we talk about yesterday?": the latest of that span
+MEMORY_TEXT_CHARS = 300
+
+
+def memory_results(items: list[dict], limit: int = MEMORY_RESULTS, who: str = "They") -> list[str]:
+    """Search hits as short lines for the brain: when, what kind, what was said."""
+    lines = []
+    for it in items[:limit]:
+        when = str(it.get("at", ""))[:16].replace("T", " ")
+        text = str(it.get("text", "")).strip()[:MEMORY_TEXT_CHARS]
+        if it.get("kind") == "chat":
+            reply = str(it.get("reply", "")).strip()[:MEMORY_TEXT_CHARS]
+            lines.append(f"{when} conversation. {who} said: {text} | You answered: {reply}")
+        elif it.get("kind") == "note":
+            lines.append(f"{when} note: {text}")
+        else:
+            lines.append(f"{when} fact you learned: {text}")
+    return lines
+
+
+def day_range(from_date: str, to_date: str) -> tuple[datetime | None, datetime | None] | None:
+    """('2026-11-30', '2026-11-30') -> that whole local day; a missing end is open-ended
+    ("since Monday"). None if a date isn't YYYY-MM-DD."""
+    try:
+        start = datetime.strptime(from_date.strip(), "%Y-%m-%d").astimezone() if from_date.strip() else None
+        last = datetime.strptime(to_date.strip(), "%Y-%m-%d").astimezone() if to_date.strip() else None
+    except ValueError:
+        return None
+    return start, (last + timedelta(days=1) if last else None)
 
 
 # ---------------------------------------------------------------- timers

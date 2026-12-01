@@ -14,6 +14,8 @@ uid=$(id -u "$OWNER"); gid=$(id -g "$OWNER")
 mkdir -p "$MNT"
 # Release the desktop's read-only automount of the same partition.
 umount /media/"$OWNER"/Entertainment 2>/dev/null || true
+# A read-only mount left from boot blocks a new one ("already exclusively opened").
+umount "$MNT" 2>/dev/null || true
 
 if ! grep -q "$UUID" /etc/fstab; then
   cp /etc/fstab /etc/fstab.bak-astra

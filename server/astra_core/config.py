@@ -39,6 +39,16 @@ SHARED_DIR = Path(os.getenv("ASTRA_SHARED_DIR", "~/AstraDrive")).expanduser()
 CAT_RECORDINGS_DIR = SHARED_DIR / "Cat Recordings"
 CAT_RECORDINGS_CAP_GB = float(os.getenv("ASTRA_CAT_RECORDINGS_CAP_GB", "30"))
 
+# Second-brain backups (astra_core/backup.py, daily at 04:00): one file a day in
+# each folder, newest BACKUP_KEEP kept. The SSD copy, plus the hard disk's
+# Entertainment partition (skipped while Windows keeps it read-only).
+BACKUP_DIRS = [Path(p.strip()).expanduser() for p in os.getenv(
+    "ASTRA_BACKUP_DIRS", "~/astra-data/backups,/mnt/entertainment/Astra/Backups").split(",") if p.strip()]
+BACKUP_KEEP = int(os.getenv("ASTRA_BACKUP_KEEP", "14"))
+# A read-only copy of the Markdown vault on the shared drive, so the Mac can
+# open it in Obsidian (refreshed every 10 minutes by the watchdog).
+VAULT_MIRROR_DIR = Path(os.getenv("ASTRA_VAULT_MIRROR_DIR", str(SHARED_DIR / "Astra Brain"))).expanduser()
+
 # Camera (M7): Frigate + Mosquitto + ntfy on this laptop (server/deploy/camera).
 CAMERA_NAME = os.getenv("ASTRA_CAMERA_NAME", "room")
 CAMERA_HOST = os.getenv("ASTRA_CAMERA_HOST", "")   # the Tapo C200's address on your network

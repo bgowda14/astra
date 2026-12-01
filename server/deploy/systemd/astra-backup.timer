@@ -1,0 +1,11 @@
+[Unit]
+Description=Back up Astra's second brain every night at 04:00
+
+[Timer]
+OnCalendar=*-*-* 04:00:00
+# If the laptop was off at 04:00, run soon after it starts.
+Persistent=true
+RandomizedDelaySec=5min
+
+[Install]
+WantedBy=timers.target
