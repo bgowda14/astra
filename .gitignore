@@ -1,0 +1,18 @@
+.DS_Store
+xcuserdata/
+DerivedData/
+build/
+*.xcuserstate
+*.mobileprovision
+__pycache__/
+.pytest_cache/
+.venv/
+
+# Private: settings, secrets and personal notes stay on your own machines.
+.env
+*.env
+!.env.example
+Local.xcconfig
+description.md
+docs/
+.claude/
