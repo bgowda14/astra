@@ -41,6 +41,7 @@ from .spotify import Spotify, SpotifyError, MUSIC_TOOL
 from . import spotify as spotify_mod
 from .tv import TV, TVError, TV_TOOL
 from . import youtube_cast
+from .tv_lights import TVLightSync
 from urllib.parse import urlencode
 import contextvars
 from .memory import Brain
@@ -91,6 +92,7 @@ cloud_voice = CloudVoice()   # OpenAI Marin: main voice when configured
 speakers = SpeakerID()
 brain: Brain | None = None   # opened at startup (tests put their own in)
 lights: Lights | None = None  # WiZ bulbs, loaded at startup
+light_sync: TVLightSync | None = None  # lamps following the TV's YouTube video
 camera: Camera | None = None  # Tapo camera via Frigate, started at startup
 day_watcher: day_mod.DayWatcher | None = None  # Apple Calendar + work Gmail (read-only)
 weather = Weather()  # Open-Meteo for the clock page and the brain
@@ -127,7 +129,7 @@ def warm_memory() -> None:
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    global brain, lights, camera, day_watcher
+    global brain, lights, camera, day_watcher, light_sync
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
     if brain is None:
         try:   # the vault lives on the shared drive; Astra's earlier one moves there once
@@ -146,11 +148,14 @@ async def lifespan(_: FastAPI):
     private.brain_source = lambda: brain
     if lights is None:
         lights = Lights()
+    if light_sync is None:
+        light_sync = TVLightSync(lights, tv.address, watch=youtube_cast.follow)
     if hasattr(agent, "on_tool"):
         agent.on_tool = _note_action
     tv.on_failure = announce   # "it never started" is said out loud, even after Astra answered
     if hasattr(agent, "tools"):   # the OpenAI brain can act on the lights
         agent.tools["set_lights"] = (SET_LIGHTS_TOOL, tool_set_lights)
+        agent.tools["tv_light_sync"] = (TV_LIGHT_SYNC_TOOL, tool_tv_light_sync)
         agent.tools["set_camera_mode"] = (SET_CAMERA_MODE_TOOL, tool_set_camera_mode)
         agent.tools["get_calendar"] = (day_mod.GET_CALENDAR_TOOL, tool_get_calendar)
         agent.tools["check_email"] = (day_mod.CHECK_EMAIL_TOOL, tool_check_email)
@@ -193,6 +198,8 @@ async def lifespan(_: FastAPI):
     listening = asyncio.create_task(spotify.run())
     viewing = asyncio.create_task(tv.run())
     yield
+    if light_sync is not None:
+        await light_sync.stop()
     viewing.cancel()
     listening.cancel()
     reading.cancel()
@@ -404,6 +411,7 @@ async def lights_switch(request: Request) -> Response:
         return JSONResponse({"ok": False, "error": "say whether the lights go on or off"}, status_code=400)
     if lights is None or not lights.bulbs:
         return JSONResponse({"ok": False, "error": "No lights are set up."}, status_code=503)
+    await end_light_sync()
     state = await lights.apply(None, on=on)
     await hub.broadcast({"type": "lights_state", "bulbs": state})
     if not all(b["reachable"] for b in state):
@@ -774,7 +782,8 @@ async def answer(session: Session, msg: dict) -> None:
 
     # Short TV commands first (instant, no AI), then memory commands (remember,
     # forget, notes, reminders).
-    reply = await tv_fast(text) or await commands.handle(text, title, session, brain, agent)
+    reply = (await light_sync_fast(text) or await tv_fast(text)
+             or await commands.handle(text, title, session, brain, agent))
     if reply:
         spoken = with_title(reply, title) if use_title else reply
         session.last_reply_at = time.time()
@@ -916,6 +925,7 @@ async def tool_set_lights(args: dict) -> dict:
         bright = max(5, min(100, args["brightness"])) / 100
     on = args.get("on") if isinstance(args.get("on"), bool) else None
     before = lights_summary()
+    await end_light_sync()
     state = await lights.apply(macs, on=on, hue=hue, saturation=sat, brightness=bright)
     await hub.broadcast({"type": "lights_state", "bulbs": state})
     ok = all(b["reachable"] for b in state)
@@ -924,9 +934,59 @@ async def tool_set_lights(args: dict) -> dict:
             "before": before, "now": lights_summary()}
 
 
+TV_LIGHT_SYNC_TOOL = {"type": "function", "function": {
+    "name": "tv_light_sync",
+    "description": ("Start or stop TV light sync: the lamps follow the colours of the YouTube video on the TV "
+                    "(TizenTube or YouTube only; not Netflix, live TV, HDMI or games). Use it for 'sync my lights "
+                    "with the TV', 'make the lamps match the TV', 'stop syncing the lights'."),
+    "parameters": {"type": "object", "additionalProperties": False, "required": ["on"], "properties": {
+        "on": {"type": "boolean", "description": "true to start, false to stop"},
+    }},
+}}
+
+
+async def start_light_sync() -> str:
+    if lights is None or not lights.bulbs or light_sync is None:
+        return "There are no lights set up to sync."
+    if not tv.address:
+        return "I don't know the TV's address, so I can't sync the lights with it."
+    if not light_sync.start():
+        return "The lights are already following the TV."
+    return "Done. Your lights will follow the TV while YouTube is playing."
+
+
+async def end_light_sync(restore: bool = False) -> bool:
+    """Stops TV light sync. With restore, the lamps go back to how they were before it started."""
+    if light_sync is None or not await light_sync.stop():
+        return False
+    if restore and lights is not None:
+        state = await lights.resend()
+        await hub.broadcast({"type": "lights_state", "bulbs": state})
+    return True
+
+
+async def light_sync_fast(text: str) -> str | None:
+    """'Sync my lights with the TV' / 'stop syncing my lights', without the AI."""
+    wanted = commands.light_sync_command(text)
+    if wanted is None:
+        return None
+    if wanted:
+        return await start_light_sync()
+    return "Stopped. Your lights are back to how they were." if await end_light_sync(restore=True) \
+        else "The lights weren't syncing with the TV."
+
+
+async def tool_tv_light_sync(args: dict) -> dict:
+    if args.get("on") is True:
+        return {"ok": True, "result": await start_light_sync()}
+    stopped = await end_light_sync(restore=True)
+    return {"ok": True, "result": "stopped, lamps put back" if stopped else "it wasn't on"}
+
+
 def home_summary() -> str:
     """Lights and camera, for the brain's system prompt."""
-    return (lights_summary() + ("\n" + camera.summary() if camera else "") + "\n" + weather.summary()
+    return (lights_summary() + ("\n" + light_sync.summary() if light_sync else "")
+            + ("\n" + camera.summary() if camera else "") + "\n" + weather.summary()
             + "\n" + spotify.summary() + "\n" + tv.summary())
 
 
@@ -951,6 +1011,7 @@ async def set_lights(msg: dict) -> None:
         return float(v) if isinstance(v, (int, float)) else None
     on = msg.get("on") if isinstance(msg.get("on"), bool) else None
     macs = msg.get("bulbs") if isinstance(msg.get("bulbs"), list) else None
+    await end_light_sync()
     state = await lights.apply(macs, on=on, hue=num("hue"), saturation=num("saturation"),
                                brightness=num("brightness"))
     await hub.broadcast({"type": "lights_state", "bulbs": state})
@@ -1465,7 +1526,7 @@ async def lights_watch() -> None:
     last = None
     while True:
         try:
-            if lights is not None:
+            if lights is not None and not (light_sync and light_sync.running):
                 await lights.discover()
                 await lights.refresh()
                 state = lights.state()

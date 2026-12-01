@@ -29,6 +29,8 @@ When someone corrects Astra ("no, I meant the Kannada version", "too bright, I l
 ## Lights
 WiZ smart bulbs, controlled directly over the home network (no cloud). Colours, moods (cozy, movie, focus, daylight), brightness, on/off, one bulb or both. Bulbs are found by a network scan, so they keep working if their addresses change.
 
+TV light sync ("sync my lights with the TV" / "stop syncing my lights"): while a YouTube video plays on the TV (TizenTube or YouTube), the lamps follow its colours, one lamp the left half of the picture and the other the right (.env ASTRA_TV_SYNC_ZONES to change). The laptop reads a 144p copy of the same video with yt-dlp and ffmpeg, starting at the TV's position (from YouTube's remote-control link), and sends the lamps 10 colours a second, 0.15 s ahead. Lights start about 3 s after a video does; a seek catches up in 1-3 s. The TV's own playback is untouched. It can't follow Netflix, live TV, HDMI or games. Any other lights change stops it; stopping puts the lamps back as they were.
+
 ## TV and YouTube
 The living-room Samsung TV is controlled through the Couch TV bridge on the laptop: power, volume, remote buttons, opening apps (YouTube, Netflix, Prime Video, Spotify, TizenTube), and playing shows. "Play X on YouTube" searches YouTube, opens TizenTube (or YouTube) on the TV and starts the video through YouTube's own remote-control link. Opening TizenTube takes the TV about five seconds, which is most of the wait.
 

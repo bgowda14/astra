@@ -64,6 +64,32 @@ def _plain(text: str) -> str:
     return _TV_TAIL.sub("", _TV_LEAD.sub("", words))
 
 
+_LAMPS = r"(?:(?:my|the|both|all(?: the)?) )?(?:lights?|lamps?|bulbs?)"
+_SYNC = r"(?:sync|synch|syncing|synching|synced|match|matching|follow|following)"
+_SYNC_ON = re.compile(
+    rf"(?:start )?{_SYNC} {_LAMPS}(?: up)? (?:with|to) (?:the |my )?tv(?: colou?rs?)?"
+    rf"|(?:make|have|let) {_LAMPS} (?:sync|match|follow) (?:with |to )?(?:the |my )?tv(?: colou?rs?)?"
+    rf"|(?:turn on|start|switch on|enable) (?:the )?(?:tv )?(?:light|lights|lamp|ambient|ambilight) sync(?:ing)?"
+    rf"|(?:turn on|start|switch on|enable) (?:the )?tv sync|(?:tv )?(?:light|lights|ambient) sync on|ambilight(?: mode)?(?: on)?")
+_SYNC_OFF = re.compile(
+    rf"(?:stop|end|quit) {_SYNC} {_LAMPS}(?: (?:with|to) (?:the |my )?tv)?"
+    rf"|(?:stop|end) (?:the )?(?:tv )?(?:light|lights|lamp|ambient|ambilight) sync(?:ing)?|(?:stop|end) (?:the )?tv sync(?:ing)?"
+    rf"|(?:turn off|switch off|disable) (?:the )?(?:tv )?(?:light|lights|lamp|ambient|ambilight|tv) sync(?:ing)?"
+    rf"|(?:tv )?(?:light|lights|ambient) sync off|ambilight(?: mode)? off"
+    rf"|(?:unsync|desync) {_LAMPS}(?: from (?:the )?tv)?"
+    rf"|stop {_LAMPS} (?:from )?{_SYNC}(?: (?:with|to) (?:the |my )?tv)?")
+
+
+def light_sync_command(text: str) -> bool | None:
+    """True for "sync my lights with the TV", False for "stop syncing my lights", else None."""
+    said = _plain(text).replace("tv's", "tv")
+    if _SYNC_OFF.fullmatch(said):
+        return False
+    if _SYNC_ON.fullmatch(said):
+        return True
+    return None
+
+
 def tv_command(text: str) -> tuple[str, str, int | None] | None:
     """(action, value, level) for a short TV command that needs no thinking."""
     said = _plain(text)

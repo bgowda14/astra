@@ -194,6 +194,12 @@ class Lights:
             await asyncio.gather(*(self._send(b) for b in targets))
         return self.state()
 
+    async def resend(self) -> list[dict]:
+        """Sends every bulb its wanted state again (puts them back after TV light sync)."""
+        async with self._lock:
+            await asyncio.gather(*(self._send(b) for b in self.bulbs.values()))
+        return self.state()
+
     async def _send(self, b: Bulb) -> None:
         if not b.ip:
             b.reachable = False

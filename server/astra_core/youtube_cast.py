@@ -187,6 +187,72 @@ async def play(video_id: str, address: str, transport: httpx.AsyncBaseTransport 
             await asyncio.sleep(pause)
 
 
+_EVENT = re.compile(r'\[(\d+),\["(nowPlaying|onStateChange)",\s*(\{[^{}]*\})')
+_EVENT_ID = re.compile(r'\[(\d+),\[')
+ASK_EVERY_S = 15.0   # ask where the video is this often, to correct drift
+
+
+def events(heard: str) -> list[tuple[int, dict]]:
+    """(event number, body) for each playback message in what the lounge sent."""
+    found = []
+    for m in _EVENT.finditer(heard.replace("\n", "")):
+        try:
+            found.append((int(m[1]), json.loads(m[3])))
+        except ValueError:
+            continue
+    return found
+
+
+async def follow(address: str, on_event, screen_id: str = "",
+                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+    """Stays connected to the TV's YouTube (the linked TizenTube when there is one)
+    and passes every playback message (video, position, state) to `on_event`.
+    Runs until cancelled; reconnects by itself."""
+    async with httpx.AsyncClient(timeout=httpx.Timeout(10, read=60, connect=4), transport=transport,
+                                 trust_env=False) as http:
+        while True:
+            remote = None
+            asking = None
+            try:
+                remote = await _Remote.join(http, address, screen_id or linked_screen())
+                if not remote:
+                    await asyncio.sleep(5)     # YouTube isn't open yet
+                    continue
+
+                async def ask() -> None:
+                    while True:
+                        await remote.send("getNowPlaying")
+                        await asyncio.sleep(ASK_EVERY_S)
+
+                asking = asyncio.create_task(ask())
+                last, handled = 0, set()
+                while not asking.done():
+                    heard = ""
+                    async with http.stream("GET", f"{LOUNGE}/bc/bind", params={
+                            **remote.session, "RID": "rpc", "AID": str(last), "CI": "0", "TYPE": "xmlhttp"}) as stream:
+                        stream.raise_for_status()
+                        async for chunk in stream.aiter_text():
+                            heard += chunk
+                            for number, body in events(heard):
+                                if number not in handled:
+                                    handled.add(number)
+                                    on_event(body)
+                            last = max([last, *(int(i) for i in _EVENT_ID.findall(heard))])
+                            heard = heard[-4096:]
+                if asking.done() and asking.exception():
+                    raise asking.exception()
+            except asyncio.CancelledError:
+                raise
+            except _FAILURES as e:
+                log.info("youtube follow: reconnecting (%s)", type(e).__name__)
+                await asyncio.sleep(2)
+            finally:
+                if asking:
+                    asking.cancel()
+                if remote:
+                    await asyncio.shield(remote.leave())
+
+
 async def skip(direction: str, address: str, transport: httpx.AsyncBaseTransport | None = None,
                listen: float = 2.5, screen_id: str = "") -> bool:
     """Moves YouTube (or the linked TizenTube) to the next or previous video. False if neither is playing,

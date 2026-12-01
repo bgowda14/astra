@@ -62,6 +62,13 @@ final class LocalAssistant {
             return .unknown
         }
 
+        // TV light sync ("sync my lights with the TV", "stop syncing lights",
+        // "turn on light sync") is the server's, even though it names the lights.
+        if !words.isDisjoint(with: ["sync", "synch", "syncing", "synching", "synced", "unsync", "desync", "ambilight"]) {
+            talkingAboutLights = false
+            return .unknown
+        }
+
         // Ending the conversation (only short phrases, so "stop the music
         // and tell me a joke" still goes to the brain).
         let stops: Set = ["stop", "cancel", "nevermind", "bye", "goodbye", "nothing"]
