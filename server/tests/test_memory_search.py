@@ -96,3 +96,21 @@ def test_results_are_short_and_capped():
 def test_the_brain_is_given_the_tool():
     assert actions.SEARCH_MEMORY_TOOL["function"]["name"] == "search_memory"
     assert "search_memory" in main.agent.tools
+
+
+@pytest.mark.asyncio
+async def test_the_owner_also_searches_the_vault_and_claude_code_days(mem):
+    from astra_core import vault
+    vault.ensure()
+    vault.write("02-Projects/Radiant Hospital.md", "# Radiant Hospital\n\nPatient records web app for a clinic.")
+    vault.write("04-Claude-Code/2026/2026-11/2026-11-30.md",
+                "# Claude Code, Monday 30 November 2026\n\n## [[ASTRA]]\n\n### Astra app development (14:00–16:00)\n"
+                "\n**You** (14:00): fix the lights\n")
+    main.current_speaker.set("sir")
+    out = (await main.tool_search_memory({"query": "patient records app"}))["found"]
+    assert any(line.startswith("vault file 02-Projects/Radiant Hospital.md") for line in out)
+    day = (await main.tool_search_memory({"from_date": "2026-11-30", "to_date": "2026-11-30"}))["found"]
+    assert "2026-11-30 Claude Code, ASTRA: Astra app development (14:00–16:00)" in day
+    main.current_speaker.set("ma'am")      # the vault is the owner's
+    assert not any("vault file" in line for line in
+                   (await main.tool_search_memory({"query": "patient records app"}))["found"])

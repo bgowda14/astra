@@ -1158,6 +1158,16 @@ async def tool_search_memory(args: dict) -> dict:
     else:
         return {"ok": False, "error": "Tell me what to look for, or which day."}
     lines = actions.memory_results(found, actions.MEMORY_DAY_RESULTS if not query else actions.MEMORY_RESULTS)
+    # The vault (projects, ideas, Claude Code logs) is the owner's, so only their voice reaches it.
+    if who == "sir":
+        try:
+            if query:
+                for hit in await asyncio.to_thread(vault.search, query, actions.VAULT_RESULTS):
+                    lines.append(f"vault file {hit['file']}: {hit['snippet']}")
+            if start or end:
+                lines += (await asyncio.to_thread(vault.claude_days, start, end))[:actions.MEMORY_DAY_RESULTS]
+        except OSError as e:
+            log.warning("vault search: %s", e)
     return {"ok": True, "found": lines} if lines else {"ok": True, "found": [], "note": "Nothing matching."}
 
 

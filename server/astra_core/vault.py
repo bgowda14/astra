@@ -225,3 +225,26 @@ def search(query: str, limit: int = 8, base: Path | None = None, skip: tuple[str
             hits.append((covered, score, {"file": str(rel), "snippet": snippet}))
     hits.sort(key=lambda h: (h[0], h[1]), reverse=True)
     return [h[2] for h in hits[:limit]]
+
+
+def claude_days(start, end, max_days: int = 7, base: Path | None = None) -> list[str]:
+    """What was worked on in Claude Code from start to end (local datetimes, end
+    exclusive), from the daily logs' headings: one short line per session."""
+    from datetime import date, timedelta
+    base = base or root()
+    first = start.date() if start else date.today() - timedelta(days=max_days - 1)
+    last = (end - timedelta(seconds=1)).date() if end else date.today()
+    first = max(first, last - timedelta(days=max_days - 1))
+    lines = []
+    day = first
+    while day <= last:
+        path = base / CLAUDE / f"{day:%Y}" / f"{day:%Y-%m}" / f"{day.isoformat()}.md"
+        project = ""
+        if path.is_file():
+            for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if line.startswith("## "):
+                    project = line[3:].strip().strip("[]`")
+                elif line.startswith("### "):
+                    lines.append(f"{day.isoformat()} Claude Code, {project}: {line[4:].strip()}")
+        day += timedelta(days=1)
+    return lines

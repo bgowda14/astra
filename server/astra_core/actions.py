@@ -82,10 +82,12 @@ WEB_SEARCH_TOOL = _fn(
 
 SEARCH_MEMORY_TOOL = _fn(
     "search_memory",
-    ("Search your own long-term memory: every past conversation with this person, their notes, and the facts "
-     "you've learned. Use it whenever they ask about something from before that isn't already in front of you "
+    ("Search your own long-term memory: every past conversation with this person, their notes, the facts "
+     "you've learned, and (for the owner) their second-brain vault: project notes, ideas, and what they worked "
+     "on in Claude Code each day. Use it whenever they ask about something from before that isn't already in front of you "
      "('what did I say about the dentist?', 'what was that restaurant I mentioned?', 'what did we talk about "
-     "yesterday?', 'did I note down the wifi password?'), and ALWAYS before saying you don't remember. "
+     "yesterday?', 'did I note down the wifi password?', 'what's my portfolio project about?', 'what did I work "
+     "on in Claude Code yesterday?'), and ALWAYS before saying you don't remember. "
      "Give a short topic as query, and/or a date range for questions about a time. Answer from what it "
      "finds, mentioning when it was said if that helps; if it finds nothing, say you couldn't find it."),
     {"query": {"type": "string", "description": "What to look for, a few words: 'dentist appointment'. "
@@ -95,6 +97,7 @@ SEARCH_MEMORY_TOOL = _fn(
     [])
 
 MEMORY_RESULTS = 8          # search hits: enough to answer, small enough to stay quick
+VAULT_RESULTS = 4           # project notes, ideas, Claude Code logs from the vault
 MEMORY_DAY_RESULTS = 20     # "what did we talk about yesterday?": the latest of that span
 MEMORY_TEXT_CHARS = 300
 
