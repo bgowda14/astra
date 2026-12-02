@@ -16,7 +16,7 @@ from pathlib import Path
 
 import numpy as np
 
-from . import config
+from . import config, voiceauth
 
 log = logging.getLogger("astra.speakers")
 
@@ -87,6 +87,14 @@ class SpeakerID:
         log.info("speaker scores: %s", ", ".join(f"{t}={s:.2f}" for t, s in scores.items()))
         return (title if score >= self.threshold else None), score
 
+    def best(self, embedding: np.ndarray | None) -> tuple[str | None, float]:
+        """The closest voiceprint and its score, however low."""
+        if embedding is None or not self.prints:
+            return None, 0.0
+        self.identify(embedding)   # logs the scores
+        scores = {title: float(np.dot(embedding, vp)) for title, vp in self.prints.items()}
+        return max(scores.items(), key=lambda kv: kv[1])
+
     def enroll(self, title: str, embeddings: list[np.ndarray]) -> None:
         if title not in TITLES:
             raise ValueError(f"unknown title {title!r}")
@@ -131,12 +139,17 @@ def _unit(v: np.ndarray) -> np.ndarray:
 
 # --- enrollment conversation ---------------------------------------------
 
-PHRASES = [
+PHRASES = [   # ten, in different sounds and rhythms: more of a voice gives a steadier voiceprint
     "The quick brown fox jumps over the lazy dog.",
     "I'd like a cup of coffee and a quiet morning.",
     "The cats are asleep on the warm windowsill.",
     "Every voice is a little different, and that's the point.",
     "Tomorrow will be a good day, with sunshine in the afternoon.",
+    "Please turn the lights down and play something calm.",
+    "Seven green bottles stood on the kitchen shelf.",
+    "What time is my first meeting on Thursday?",
+    "We walked along the river until the sun went down.",
+    "Remind me to call home before dinner tonight.",
 ]
 _LEARN = ("learn my voice", "remember my voice", "recognise my voice", "recognize my voice",
           "know my voice", "enroll my voice", "enrol my voice", "register my voice", "save my voice")
@@ -169,6 +182,8 @@ class Enrollment:
         self.samples: list[np.ndarray] = []
         self.title_tries = 0
         self.done = False
+        self.checking = False          # waiting for the passphrase to replace a voiceprint
+        self.wrong_passphrase = False
 
     def start(self) -> str:
         return f"Of course. Is this {config.OWNER_NAME}, or {config.PARTNER_NAME}?"
@@ -184,8 +199,23 @@ class Enrollment:
                     return "Let's try that another time. Just say, learn my voice, when you're ready."
                 return f"Sorry, was that {config.OWNER_NAME}, or {config.PARTNER_NAME}?"
             name = config.OWNER_NAME if self.title == "sir" else config.PARTNER_NAME
-            return (f"Great, hi {name}. Read these five short sentences after me. "
-                    f"First one: {PHRASES[0]}")
+            if self.title in speakers.enrolled:
+                # Replacing someone's voiceprint needs their passphrase: otherwise anyone
+                # could say "I'm Bharath", read the sentences and become him.
+                if not voiceauth.is_set(self.title):
+                    self.done = True
+                    return (f"{name}'s voice is already saved. To protect it, set {name}'s passphrase on the "
+                            "laptop first, then ask me again.")
+                self.checking = True
+                return f"{name}'s voice is already saved. To replace it, what's {name}'s passphrase?"
+            return self._begin(name)
+
+        if self.checking:
+            self.checking = False
+            if not voiceauth.match(text, only=self.title):
+                self.done, self.wrong_passphrase = True, True
+                return "That's not right, so I've left the saved voice as it is."
+            return self._begin(config.OWNER_NAME if self.title == "sir" else config.PARTNER_NAME)
 
         if embedding is None:
             return f"I didn't quite catch that. Once more, please: {PHRASES[len(self.samples)]}"
@@ -196,3 +226,8 @@ class Enrollment:
         speakers.enroll(self.title, self.samples)
         self.done = True
         return "Perfect, thanks. I'll recognise your voice from now on."
+
+    @staticmethod
+    def _begin(name: str) -> str:
+        return (f"Great, hi {name}. Read these {len(PHRASES)} short sentences after me. "
+                f"First one: {PHRASES[0]}")

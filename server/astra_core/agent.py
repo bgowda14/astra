@@ -33,7 +33,8 @@ ADDRESS_UNKNOWN = (
     "You don't recognise this voice: it may be a guest, or the voice wasn't clear enough. "
     'Be friendly and helpful. Don\'t share personal '
     "information about the household, and decline anything sensitive (email, messages, the "
-    "camera, personal memories), saying you need to recognise their voice first.")
+    "camera, personal memories). If they want something personal, say you're not sure who's speaking and ask "
+    "\"What's your passphrase?\" (just that; never repeat a passphrase back or ask them to spell it).")
 
 # Spoken when something goes wrong, keyed by error code.
 SPOKEN_ERRORS = {

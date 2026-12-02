@@ -110,6 +110,9 @@ TTS_SPEED = float(os.getenv("ASTRA_TTS_SPEED", "1.08"))  # a touch quicker sound
 # Who's speaking: voiceprints compared with a speaker-embedding model.
 SPEAKER_MODEL = Path(os.getenv("ASTRA_SPEAKER_MODEL", str(MODELS_DIR / "wespeaker_en_voxceleb_resnet34_LM.onnx"))).expanduser()
 SPEAKER_THRESHOLD = float(os.getenv("ASTRA_SPEAKER_THRESHOLD", "0.5"))
+# At or above this, a voice is sure enough for personal things (memories, email,
+# calendar, notes). Between the two, Astra asks for that person's passphrase first.
+SPEAKER_STRONG = float(os.getenv("ASTRA_SPEAKER_STRONG", "0.7"))
 VOICES_DIR = DATA_DIR / "voices"
 
 # Address people as "sir"/"ma'am"? Off since 2026-11-16 at the user's request

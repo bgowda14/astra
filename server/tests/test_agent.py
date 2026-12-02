@@ -83,11 +83,19 @@ class FakeSpeakers:
     def embed(self, pcm):
         return pcm.decode() if pcm else None
 
-    def identify(self, emb):
+    threshold = 0.5
+
+    def best(self, emb):
+        """'sir-voice' scores 0.9; 'sir-voice@0.6' scores 0.6 (an unsure match)."""
         if emb is None:
             return None, 0.0
         title = "sir" if emb.startswith("sir") else "ma'am" if emb.startswith("maam") else None
-        return (title if title in self.prints else None), 0.9
+        score = float(emb.split("@", 1)[1]) if "@" in emb else 0.9
+        return (title, score) if title in self.prints else (None, 0.0)
+
+    def identify(self, emb):
+        title, score = self.best(emb)
+        return (title if score >= self.threshold else None), score
 
     def enroll(self, title, samples):
         self.prints[title] = samples

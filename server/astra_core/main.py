@@ -21,7 +21,9 @@ to recognise who is speaking.
 import asyncio
 import base64
 import binascii
+import hmac
 import json
+import re
 import logging
 import os
 import time
@@ -31,7 +33,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import actions, commands, config, extract, knowledge, mcp_server, selfknow, songs, storage, vault
+from . import actions, commands, config, extract, knowledge, mcp_server, selfknow, songs, storage, vault, voiceauth
 from .agent import Agent, AgentError, Conversation
 from .lights import Lights
 from .camera import Camera, SET_CAMERA_MODE_TOOL
@@ -104,6 +106,24 @@ current_speaker: contextvars.ContextVar[str | None] = contextvars.ContextVar("sp
 current_text: contextvars.ContextVar[str] = contextvars.ContextVar("text", default="")
 # What the brain did during this turn ([(tool, args)]), so a correction next turn can be understood.
 turn_actions: contextvars.ContextVar[list | None] = contextvars.ContextVar("actions", default=None)
+
+
+# Set when a tool turned someone away because Astra isn't sure who's speaking.
+passphrase_wanted: contextvars.ContextVar[bool] = contextvars.ContextVar("passphrase_wanted", default=False)
+
+
+def needs_passphrase(what: str) -> dict:
+    passphrase_wanted.set(True)
+    return {"ok": False, "need_passphrase": True,
+            "error": f"I'm not sure who's speaking, so I can't {what} yet. Ask them: \"What's your passphrase?\""}
+
+
+def _owner_only() -> dict | None:
+    """None if the owner is speaking; otherwise the right refusal."""
+    who = current_speaker.get()
+    if who == "sir":
+        return None
+    return needs_passphrase("do that") if who is None else NOT_FOR_YOU
 
 
 def _note_action(name: str, args: dict) -> None:
@@ -574,10 +594,32 @@ class Session:
         self.enrollment_at = 0.0
         self.last_reply_at = 0.0
         self.watching_live = False   # this phone opened the camera's live view
+        # The owner's own computer (the Mac app, behind the Mac's login): everything asked there is the owner's.
+        self.owner_device = False
         # "Remind me to call mum" with no time: wait for the time in the next answer.
         self.pending_reminder: str | None = None
         # The last exchange with the brain (what was said and done), for learning from corrections.
         self.last_exchange: tuple[str, str, str] | None = None
+        # Who's speaking, beyond the voice: a correct passphrase trusts that person here for a while.
+        self.trusted: tuple[str, float] | None = None          # (title, until)
+        self.passphrase_for: tuple[str, float] | None = None   # (the request that needs it, asked at)
+        self.wrong_tries = 0
+        self.locked_until = 0.0
+        # Each person's recent conversation is their own: nobody inherits the last speaker's.
+        self.histories: dict[str, Conversation] = {"guest": self.conversation}
+
+    def use_history(self, who: str | None) -> None:
+        self.conversation = self.histories.setdefault(who or "guest", Conversation())
+
+    def locked(self) -> bool:
+        return time.time() < self.locked_until
+
+    def ask_passphrase(self, request: str) -> str:
+        """Remembers what was asked and returns the question (commands.py uses it too)."""
+        if self.locked():
+            return "Personal things are locked on this phone for a few minutes after wrong passphrases."
+        self.passphrase_for = (request, time.time())
+        return "I'm not sure who's speaking. What's your passphrase?"
 
     def title_due(self) -> bool:
         """Use the title only at the start of a conversation, not in every reply."""
@@ -604,16 +646,70 @@ def decode_audio(msg: dict) -> bytes:
 
 
 async def who_is_speaking(session: Session, embedding) -> str | None:
-    """Title to use for this command. Before anyone has enrolled, everyone is
-    "sir". After that, unknown voices get no title."""
-    if not speakers.enrolled:
+    """Who's speaking, when Astra is sure enough to share personal things; else None.
+
+    Sure enough: the voice matches a voiceprint at SPEAKER_STRONG or more, or it
+    matches the person who gave their passphrase in the last TRUST_S. A weaker
+    match only gets general help (and a passphrase question for anything personal).
+    Before anyone has enrolled (and no passphrase is set), everyone is the owner.
+    The owner's Mac (proved with the owner's key at hello) is always the owner."""
+    if session.owner_device:
+        session.title, session.title_at = "sir", time.time()
         return "sir"
-    title, score = speakers.identify(embedding)
-    if title:
-        session.title, session.title_at = title, time.time()
-        return title
-    if embedding is None and session.title and time.time() - session.title_at < Session.REMEMBER_SPEAKER_S:
-        return session.title  # clip too short to judge; same conversation
+    if not speakers.enrolled:
+        return None if voiceauth.is_set() else "sir"
+    now = time.time()
+    if embedding is None:   # too short to judge: the same person, if they were sure a moment ago
+        if session.title and now - session.title_at < Session.REMEMBER_SPEAKER_S:
+            return session.title
+        return None
+    match, score = speakers.best(embedding)
+    trusted = session.trusted[0] if session.trusted and now < session.trusted[1] else None
+    if match and (score >= config.SPEAKER_STRONG or (match == trusted and score >= speakers.threshold)):
+        session.title, session.title_at = match, now
+        return match
+    session.title = None
+    return None
+
+
+PASSPHRASE_WAIT_S = 90     # how long an asked-for passphrase is waited for
+TRUST_S = 10 * 60          # a correct passphrase trusts that voice on that phone this long
+WRONG_TRIES = 3
+LOCK_S = 10 * 60
+_NEVER_MIND = re.compile(r"^\W*(?:never ?mind|forget it|cancel|stop|no thanks?|leave it|nothing)\b", re.I)
+
+
+async def check_passphrase(session: Session, rid, text: str) -> str | None:
+    """A passphrase was said. Returns the request to carry on with (or None).
+    The words are never logged, kept in a conversation, or sent to an AI."""
+    if session.locked():
+        await say(session, rid, "Personal things are locked on this phone for a few minutes. Try again later.", None)
+        return None
+    who = voiceauth.match(text)
+    if who:
+        session.wrong_tries = 0
+        session.trusted = (who, time.time() + TRUST_S)
+        session.title, session.title_at = who, time.time()
+        request = session.passphrase_for[0] if session.passphrase_for else ""
+        session.passphrase_for = None
+        log.info("passphrase accepted for %s on %s", who, session.client)
+        if not request:
+            name = config.OWNER_NAME if who == "sir" else config.PARTNER_NAME
+            await say(session, rid, f"Thanks, {name}. Go ahead.", who)
+        return request or None
+    session.wrong_tries += 1
+    log.warning("wrong passphrase on %s (%d)", session.client, session.wrong_tries)
+    if session.wrong_tries >= WRONG_TRIES:
+        session.locked_until, session.trusted, session.passphrase_for = time.time() + LOCK_S, None, None
+        session.wrong_tries = 0
+        from . import watchdog
+        asyncio.create_task(asyncio.to_thread(
+            watchdog._notify, f"Someone gave a wrong Astra passphrase {WRONG_TRIES} times on {session.client}. "
+                              f"Personal things are locked there for {LOCK_S // 60} minutes."))
+        await say(session, rid, "That's not right. Personal things are now locked on this phone for ten minutes.",
+                  None)
+        return None
+    await say(session, rid, "That's not right. Try once more, or say never mind.", None)
     return None
 
 
@@ -762,21 +858,44 @@ async def answer(session: Session, msg: dict) -> None:
         if not speakers.ready:
             await say(session, rid, "I can't learn voices yet; my voice recognition isn't running.", None)
             return
+        if session.locked():
+            await say(session, rid, "Voice learning is locked on this phone for a few minutes. Try again later.", None)
+            return
         if enrollment is None:
             session.enrollment, session.enrollment_at = Enrollment(), time.time()
             reply = session.enrollment.start()
         else:
             session.enrollment_at = time.time()
             reply = enrollment.next(text, embedding, speakers)
-            if enrollment.done and enrollment.title in speakers.enrolled:
+            if enrollment.wrong_passphrase:
+                session.wrong_tries += 1
+                if session.wrong_tries >= WRONG_TRIES:
+                    session.locked_until, session.wrong_tries = time.time() + LOCK_S, 0
+            if enrollment.done and enrollment.title in speakers.enrolled and not enrollment.wrong_passphrase:
                 session.title, session.title_at = enrollment.title, time.time()
-        await say(session, rid, reply, session.title)
+        await say(session, rid, reply, None)
         return
 
-    title = await who_is_speaking(session, embedding)
+    # A passphrase (asked for, or said straight out): checked here, before anything
+    # else sees the words. They're never logged or sent to an AI.
+    waiting = session.passphrase_for and time.time() - session.passphrase_for[1] < PASSPHRASE_WAIT_S
+    if waiting and _NEVER_MIND.match(text):
+        session.passphrase_for = None
+        await say(session, rid, "Okay.", None)
+        return
+    if waiting or voiceauth.said_outright(text):
+        request = await check_passphrase(session, rid, text)
+        if not request:
+            return
+        text = request   # carry on with what they asked for, now that Astra knows who it is
+        title = session.title
+    else:
+        title = await who_is_speaking(session, embedding)
+    session.use_history(title)
     current_speaker.set(title)
     current_text.set(text)
     turn_actions.set([])
+    passphrase_wanted.set(False)
     use_title = session.title_due()
     owners = [title, "household"] if title else []
 
@@ -838,6 +957,8 @@ async def answer(session: Session, msg: dict) -> None:
     session.last_reply_at = time.time()
     await session.send({"type": "reply_done", "id": rid, "text": reply, "title": title, "audio_chunks": chunks})
     await asyncio.to_thread(brain.log_turn, session.client, title, text, reply, agent.last_model)
+    if passphrase_wanted.get() and title is None and not session.locked():
+        session.passphrase_for = (text, time.time())
     actions_now = describe_actions(turn_actions.get())
     before, session.last_exchange = session.last_exchange, (text, reply, actions_now)
     # Learn from it in the background: lasting facts go into memory, corrections become lessons.
@@ -1034,8 +1155,8 @@ NOT_FOR_YOU = {"ok": False, "error": f"Only {config.OWNER_NAME}'s recognised voi
 
 async def tool_get_calendar(args: dict) -> dict:
     """The brain's calendar tool: read-only, and only for the owner's voice."""
-    if current_speaker.get() != "sir":
-        return NOT_FOR_YOU
+    if (refused := _owner_only()) is not None:
+        return refused
     days = max(1, min(int(args.get("days") or 7), 14))
     try:
         events = await asyncio.to_thread(day_mod.read_calendar, days)
@@ -1047,8 +1168,8 @@ async def tool_get_calendar(args: dict) -> dict:
 
 async def tool_check_email(args: dict) -> dict:
     """The brain's email tool: read-only, and only for the owner's voice."""
-    if current_speaker.get() != "sir":
-        return NOT_FOR_YOU
+    if (refused := _owner_only()) is not None:
+        return refused
     if day_watcher is None:
         return {"ok": False, "error": "email isn't set up"}
     day = day_watcher.day
@@ -1066,8 +1187,8 @@ async def tool_check_email(args: dict) -> dict:
 
 async def tool_get_todos(args: dict) -> dict:
     """The brain's to-do list tool: only for the owner's voice."""
-    if current_speaker.get() != "sir":
-        return NOT_FOR_YOU
+    if (refused := _owner_only()) is not None:
+        return refused
     if day_watcher is None:
         return {"ok": False, "error": "email isn't set up"}
     day = day_watcher.day
@@ -1079,8 +1200,8 @@ async def tool_get_todos(args: dict) -> dict:
 
 
 async def tool_mark_todo_done(args: dict) -> dict:
-    if current_speaker.get() != "sir":
-        return NOT_FOR_YOU
+    if (refused := _owner_only()) is not None:
+        return refused
     todo_id = str(args.get("id", "")).strip("[] ")
     if not day_watcher or not day_watcher.mark_done(todo_id):
         return {"ok": False, "error": f"no to-do with id {todo_id}"}
@@ -1117,7 +1238,7 @@ commands.on_reminder_added = copy_to_apple_reminders
 async def tool_add_reminder(args: dict) -> dict:
     who = _speaker_owner()
     if who is None:
-        return {"ok": False, "error": "I only set reminders for voices I recognise."}
+        return needs_passphrase("set reminders")
     task = str(args.get("task", "")).strip().rstrip(".")
     due = _aware(args.get("when", ""))
     if not task or due is None:
@@ -1132,7 +1253,7 @@ async def tool_add_reminder(args: dict) -> dict:
 async def tool_list_reminders(args: dict) -> dict:
     who = _speaker_owner()
     if who is None:
-        return {"ok": False, "error": "I only share reminders with voices I recognise."}
+        return needs_passphrase("share reminders")
     found = await asyncio.to_thread(brain.upcoming, [who, "household"], 15)
     return {"ok": True, "reminders": [f"{commands.when(r.due)}: {r.text}" for r in found] or ["None."]}
 
@@ -1140,7 +1261,7 @@ async def tool_list_reminders(args: dict) -> dict:
 async def tool_cancel_reminder(args: dict) -> dict:
     who = _speaker_owner()
     if who is None:
-        return {"ok": False, "error": "I only change reminders for voices I recognise."}
+        return needs_passphrase("change reminders")
     gone = await asyncio.to_thread(brain.cancel_reminder, str(args.get("about", "")), [who, "household"])
     return {"ok": True, "cancelled": gone.text} if gone else {"ok": False, "error": "No reminder like that."}
 
@@ -1167,6 +1288,8 @@ async def tool_cancel_timer(args: dict) -> dict:
 
 async def tool_add_calendar_event(args: dict) -> dict:
     """Writes to the owner's calendar: their voice only; Astra has already asked them to confirm."""
+    if current_speaker.get() is None:
+        return needs_passphrase("change the calendar")
     if current_speaker.get() != "sir":
         return {"ok": False, "error": f"Only {config.OWNER_NAME}'s recognised voice can change their calendar."}
     title = str(args.get("title", "")).strip()
@@ -1206,7 +1329,7 @@ async def tool_search_memory(args: dict) -> dict:
     the household's); an unrecognised voice searches nothing."""
     who = _speaker_owner()
     if who is None:
-        return {"ok": False, "error": "I only search my memory for voices I recognise."}
+        return needs_passphrase("search personal memories")
     query = str(args.get("query", "") or "").strip()
     span = actions.day_range(str(args.get("from_date", "") or ""), str(args.get("to_date", "") or ""))
     if span is None:
@@ -1246,7 +1369,7 @@ async def tool_about_yourself(args: dict) -> dict:
 async def tool_ask_claude(args: dict) -> dict:
     who = _speaker_owner()
     if who is None:
-        return {"ok": False, "error": "I only pass things to Claude for voices I recognise."}
+        return needs_passphrase("pass things to Claude")
     text = str(args.get("text") or "").strip()
     if len(text.split()) < 3:
         return {"ok": False, "error": "Say it as one clear sentence."}
@@ -1578,6 +1701,7 @@ async def speak_for_phone(session: Session, msg: dict) -> None:
         return
     embedding = await asyncio.to_thread(speakers.embed, decode_audio(msg))
     title = await who_is_speaking(session, embedding)
+    session.use_history(title)
     spoken = with_title(text, title) if session.title_due() else text
     session.last_reply_at = time.time()
     await say(session, rid, spoken, title)
@@ -1588,11 +1712,31 @@ async def speak_for_phone(session: Session, msg: dict) -> None:
         await asyncio.to_thread(brain.log_turn, session.client, title, heard, spoken, "phone")
 
 
+def is_owner_device(session: Session, msg: dict) -> bool:
+    """The owner's own computer: it sends the owner's brain key (the same one Claude
+    Code uses on /mcp) from one of the owner's devices, over Tailscale or at home.
+    Phones never send it; they're recognised by voice."""
+    key = str(msg.get("owner_key") or "").strip()
+    want = mcp_server.token()
+    if not key or not want:
+        return False
+    caller = session.ws.client.host if session.ws.client else ""
+    if caller not in {"127.0.0.1", "::1"} | config.PERSONAL_DEVICES or not arrived_from_home(session.ws.scope):
+        log.warning("owner key refused from %s (not one of your devices)", caller)
+        return False
+    if not hmac.compare_digest(key.encode(), want.encode()):
+        log.warning("wrong owner key from %s", caller)
+        return False
+    log.info("owner device connected: %s", session.client)
+    return True
+
+
 async def handle(session: Session, msg: dict) -> None:
     kind = msg.get("type")
     if kind == "hello":
         session.client = str(msg.get("client") or "unknown")
         session.brief = msg.get("brief") is True
+        session.owner_device = is_owner_device(session, msg)
         await session.send({
             "type": "welcome",
             "server": "astra-core",
@@ -1601,6 +1745,7 @@ async def handle(session: Session, msg: dict) -> None:
             "voice": voice.ready,
             "speakers": speakers.enrolled,
             "message": "Astra's brain is online.",
+            "owner_device": session.owner_device,
             # Names the phone's speech recognizer should expect (Tamil and Kannada songs).
             "words": songs.phrases(),
         })

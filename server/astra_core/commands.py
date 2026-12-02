@@ -158,7 +158,7 @@ async def handle(text: str, title: str | None, session, brain: Brain, agent) -> 
     fact = knowledge.parse_remember(text)
     if fact:
         if not title:
-            return "I'm sorry, I can only remember things for voices I recognise."
+            return session.ask_passphrase(text)
         related = await asyncio.to_thread(brain.recall, fact, owners, 8, 0.3)
         for f in await extract.restate(agent, title, fact, related):
             ids = {m.id for m in related}
@@ -169,7 +169,7 @@ async def handle(text: str, title: str | None, session, brain: Brain, agent) -> 
     m = _FORGET.match(text.strip())
     if m:
         if not title:
-            return "I'm sorry, I can only change memories for voices I recognise."
+            return session.ask_passphrase(text)
         what = m.group("what")
         rule = _RULE.match(what)
         if rule:   # "forget the lesson about songs": only the lessons
@@ -188,13 +188,13 @@ async def handle(text: str, title: str | None, session, brain: Brain, agent) -> 
     m = _CANCEL.search(text)
     if m:
         if not title:
-            return "I'm sorry, I can only change reminders for voices I recognise."
+            return session.ask_passphrase(text)
         gone = await asyncio.to_thread(brain.cancel_reminder, m.group("what") or text, owners)
         return f"Cancelled the reminder to {gone.text}." if gone else "I couldn't find a reminder like that."
 
     if _REMIND.search(text):
         if not title:
-            return "I'm sorry, I can only set reminders for voices I recognise."
+            return session.ask_passphrase(text)
         parsed = await extract.reminder(agent, text)
         if not parsed:
             return "Sorry, I couldn't set that reminder just now. Please try again in a moment."

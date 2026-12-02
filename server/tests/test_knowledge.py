@@ -44,6 +44,6 @@ def test_remember_by_voice(data, monkeypatch):
         assert collect(ws)[-1]["text"] == "Noted. I'll remember that, sir."
         ws.send_json({"type": "utterance", "id": "2", "text": "Remember that the code is 1234",
                       "audio": b64("stranger")})
-        assert "only remember things for voices I recognise" in collect(ws)[-1]["text"]
+        assert "passphrase" in collect(ws)[-1]["text"]
     texts = [m.text for m in main.brain.all_for(["sir", "household"])]
     assert any("blue Civic" in t for t in texts) and not any("1234" in t for t in texts)
