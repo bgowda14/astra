@@ -5,6 +5,12 @@ A menu-bar app for talking to Astra from the Mac, plus a full "Command Center" w
 - **⌥Space**: hold, speak, let go. Or tap and speak; a pause sends.
 - **⌥⇧Space**: the Command Center (lights, music, TV, camera, today, chat, status).
 
+![Command Center](screenshots/command-center.png)
+
+The talk panel that drops in at the top of the screen when you press ⌥Space:
+
+![Talk panel](screenshots/talk-panel.png)
+
 ## Build and install
 
 ```bash
@@ -35,4 +41,6 @@ The server treats the Mac as the owner only if the key matches, the Mac's addres
 - `Design/`: the HUD look (colours, cards, the animated core).
 - `Views/`: the talk panel and the Command Center.
 
-`Astra --snapshot /tmp/cc.png` saves pictures of the window and talk panel (for checking the design).
+`Astra --snapshot /tmp/cc.png` saves pictures of the window and talk panel (for checking the design);
+add `--demo` to fill them with made-up sample data instead of your real calendar. The pictures
+in `screenshots/` were made that way.

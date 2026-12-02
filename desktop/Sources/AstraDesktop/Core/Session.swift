@@ -289,3 +289,19 @@ extension Array {
         set { if let newValue, indices.contains(index) { self[index] = newValue } }
     }
 }
+
+extension AstraSession {
+    /// A sample exchange for screenshots.
+    func loadDemo() {
+        turns = [
+            ChatTurn(who: .you, text: "What's on my calendar tonight?"),
+            ChatTurn(who: .astra, text: "Just two things, sir: a design review at eleven and the gym right after."),
+            ChatTurn(who: .you, text: "Set the lights to movie mode and pause the TV."),
+            ChatTurn(who: .astra, text: "Done. Lights are in movie mode and the TV is paused."),
+        ]
+        heard = "Set the lights to movie mode and pause the TV."
+        reply = "Done. Lights are in movie mode and the TV is paused."
+        stage = .speaking
+        level = 0.55
+    }
+}

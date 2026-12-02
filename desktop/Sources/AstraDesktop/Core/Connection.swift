@@ -335,3 +335,27 @@ final class Connection {
         }
     }
 }
+
+extension Connection {
+    /// Made-up sample data for screenshots (`Astra --snapshot path --demo`), so no real
+    /// calendar or to-dos end up in pictures.
+    func loadDemo() {
+        let today = Calendar.current.startOfDay(for: Date())
+        func at(_ h: Int, _ m: Int = 0) -> Date { today.addingTimeInterval(Double(h * 3600 + m * 60)) }
+        weather = WeatherNow(temp: 68, high: 74, low: 55, rain: 0, condition: "Partly cloudy",
+                             symbol: "cloud.sun.fill", place: "")
+        events = [
+            CalendarEvent(id: "1", title: "Design review", start: at(23), end: at(23, 45), allDay: false,
+                          location: "Studio"),
+            CalendarEvent(id: "2", title: "Gym", start: at(23, 50), end: nil, allDay: false, location: ""),
+        ]
+        todos = [
+            Todo(id: "1", text: "Water the plants", due: "today", fromInstinct: false),
+            Todo(id: "2", text: "Order more coffee beans", due: "", fromInstinct: false),
+        ]
+        timers = [AstraTimer(id: "1", label: "pasta", ends: Date().addingTimeInterval(7 * 60 + 42))]
+        music = MusicState(signedIn: true, playing: true,
+                           track: Song(title: "Midnight Drive", artist: "Neon Coast", art: "", durationMs: 214_000),
+                           device: "Living room", error: "", progressMs: 81_000, receivedAt: Date())
+    }
+}

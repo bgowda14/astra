@@ -61,19 +61,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         HotKeys.shared.register(id: 2, keyCode: kVK_Space, modifiers: optionKey | shiftKey,
                                 down: { [weak self] in self?.toggleCommandCenter() })
 
-        // For development: `Astra --snapshot /path/out.png` opens the Command Center,
-        // saves a picture of it after a few seconds, and shows the talk panel too.
+        // For development: `Astra --snapshot /path/out.png [--demo]` opens the Command Center,
+        // saves a picture of it after a few seconds, and of the talk panel too. With --demo
+        // the pictures show made-up sample data instead of the real calendar and to-dos.
         let args = ProcessInfo.processInfo.arguments
         if let i = args.firstIndex(of: "--snapshot"), args.indices.contains(i + 1) {
             let path = args[i + 1]
+            let demo = args.contains("--demo")
             showCommandCenter()
             Task {
-                try? await Task.sleep(for: .seconds(6))
+                try? await Task.sleep(for: .seconds(5))
+                if demo { model.connection.loadDemo(); model.session.loadDemo() }
+                try? await Task.sleep(for: .seconds(1.5))
                 save(commandCenter?.contentView, to: path)
                 setPanel(true)
                 try? await Task.sleep(for: .seconds(1))
-                save(panel?.contentView, to: path.replacingOccurrences(of: ".png", with: "-panel.png"))
+                let renderer = ImageRenderer(content: TalkPanelView(model: model, glass: false).background(HUD.base))
+                renderer.scale = 2
+                if let image = renderer.cgImage {
+                    try? NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])?
+                        .write(to: URL(fileURLWithPath: path.replacingOccurrences(of: ".png", with: "-panel.png")))
+                }
                 setPanel(false)
+                if demo { NSApp.terminate(nil) }
             }
         }
     }

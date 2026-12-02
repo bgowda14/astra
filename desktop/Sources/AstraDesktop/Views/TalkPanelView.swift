@@ -4,6 +4,8 @@ import SwiftUI
 /// the core, what you're saying, and Astra's answer as it streams in.
 struct TalkPanelView: View {
     let model: AppModel
+    /// Off for screenshots, which can't draw the Mac's glass.
+    var glass = true
     private var session: AstraSession { model.session }
 
     var body: some View {
@@ -40,7 +42,7 @@ struct TalkPanelView: View {
         .frame(width: 680)
         .background {
             ZStack {
-                VisualEffect(material: .hudWindow)
+                if glass { VisualEffect(material: .hudWindow) } else { HUD.panel }
                 HUD.base.opacity(0.72)
                 LinearGradient(colors: [color.opacity(0.10), .clear], startPoint: .top, endPoint: .bottom)
             }
