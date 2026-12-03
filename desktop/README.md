@@ -2,7 +2,7 @@
 
 A menu-bar app for talking to Astra from the Mac, plus a full "Command Center" window.
 
-- **⌥Space**: hold, speak, let go. Or tap and speak; a pause sends.
+- **Talk** (menu bar): speak, a pause sends. (⌥Space belongs to VORTEX.)
 - **⌥⇧Space**: the Command Center (lights, music, TV, camera, today, chat, status).
 
 ![Command Center](screenshots/command-center.png)

@@ -24,7 +24,7 @@ private struct MenuContent: View {
         Text(connection.isConnected ? "Astra online" + (connection.ownerDevice ? " · owner" : "") : "Astra offline")
         if !connection.isConnected { Button("Reconnect") { connection.reconnectNow() } }
         Divider()
-        Button("Talk  (⌥Space)") { model.session.toggleListening() }
+        Button("Talk") { model.session.toggleListening() }
         Button("Command Center  (⌥⇧Space)") { delegate.showCommandCenter() }
         Divider()
         Toggle("Speak typed replies", isOn: Binding(get: { model.session.speakReplies },
@@ -54,10 +54,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         makePanel()
         model.session.onPanel = { [weak self] visible in self?.setPanel(visible) }
 
-        // ⌥Space: hold to talk (or tap, then pause). ⌥⇧Space: the Command Center.
-        HotKeys.shared.register(id: 1, keyCode: kVK_Space, modifiers: optionKey,
-                                down: { [weak self] in self?.model.session.keyDown() },
-                                up: { [weak self] in self?.model.session.keyUp() })
+        // ⌥⇧Space: the Command Center. ⌥Space belongs to VORTEX (owner's choice, 2026-12-03);
+        // talking to Astra on the Mac is the menu's Talk button, or the phone.
         HotKeys.shared.register(id: 2, keyCode: kVK_Space, modifiers: optionKey | shiftKey,
                                 down: { [weak self] in self?.toggleCommandCenter() })
 
