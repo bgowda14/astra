@@ -30,7 +30,7 @@ SHARABLE = vault.SHARABLE
 # What VORTEX may read in the vault: the Sharable folder and every project.
 VORTEX_FOLDERS = (SHARABLE, vault.PROJECTS)
 VORTEX_OWNERS = ["sir", "household"]
-BATCH = 40
+BATCH = 12   # small enough that the answer fits in one short AI reply
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS sharing (
