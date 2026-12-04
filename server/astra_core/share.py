@@ -64,7 +64,8 @@ _PRIVATE_WORDS = re.compile(
     r"bought|buy|card|loan|rent|partner|wife|husband|girlfriend|boyfriend|ma'am|mom|mum|mother|dad|father|"
     r"sister|brother|family|friend|love|feel\w*|sad|angry|address|lives|home|house|room|bedroom|lights?|camera|"
     r"tapo|alarm|password|pin|passcode|visa|passport|immigration|phone number|birthday|trip|travel\w*|flight|"
-    r"appointment|tomorrow|tonight|morning|evening|schedule|calendar|sleep\w*|wake)\b", re.I)
+    r"appointment|tomorrow|tonight|morning|evening|schedule|calendar|sleep\w*|wake|lease\w*|car|tesla|vehicle|"
+    r"drives?)\b", re.I)
 _WORK_WORDS = re.compile(
     r"\b(project|app|code|coding|swift|python|typescript|repo|github|git|build|deploy|server|api|vortex|astra|"
     r"claude|codex|chatgpt|gemini|xcode|simulator|design|ui|font|website|backend|frontend|test\w*|cli|docker|"
@@ -106,9 +107,12 @@ def record(brain, kind: str, ref: int, sharable: bool, judge: str) -> None:
 
 def is_shared(brain, kind: str, ref: int) -> bool:
     ensure_table(brain)
+    table = "lessons" if kind == "lesson" else "memories"
     with brain._lock:
-        row = brain.db.execute("SELECT sharable FROM sharing WHERE kind=? AND ref=?", (kind, ref)).fetchone()
-    return bool(row and row["sharable"])
+        row = brain.db.execute(f"SELECT s.sharable, t.text FROM sharing s JOIN {table} t ON t.id=s.ref "
+                               "WHERE s.kind=? AND s.ref=?", (kind, ref)).fetchone()
+    # The private-word check runs again on every read, so a newly added word also hides older items.
+    return bool(row and row["sharable"] and not _PRIVATE_WORDS.search(row["text"]))
 
 
 async def judge(brain, agent=None, owner_name: str = "the owner") -> int:
@@ -141,9 +145,10 @@ def shared_items(brain, kind: str) -> list:
     table = "lessons" if kind == "lesson" else "memories"
     marks = ",".join("?" * len(VORTEX_OWNERS))
     with brain._lock:
-        return list(brain.db.execute(
+        return list(r for r in brain.db.execute(
             f"SELECT t.* FROM {table} t JOIN sharing s ON s.kind=? AND s.ref=t.id AND s.sharable=1 "
-            f"WHERE t.active=1 AND t.owner IN ({marks}) ORDER BY t.id", (kind, *VORTEX_OWNERS)))
+            f"WHERE t.active=1 AND t.owner IN ({marks}) ORDER BY t.id", (kind, *VORTEX_OWNERS))
+            if not _PRIVATE_WORDS.search(r["text"]))
 
 
 def publish(brain, base=None) -> None:

@@ -65,3 +65,11 @@ def test_vortex_key_sees_only_what_is_shared(client):  # noqa: F811
     full = rpc(client, "tools/call", {"name": "read_vault", "arguments": {"path": "01-About-Me/Me.md"}}).json()
     assert "bedroom" in full["result"]["content"][0]["text"]
     assert (config.VORTEX_TOKEN_FILE.stat().st_mode & 0o077) == 0
+
+
+def test_private_words_hide_items_even_after_an_ai_yes(client):  # noqa: F811
+    brain = client.brain
+    car = brain.add("sir", "Bharath drives a leased 2025 Tesla Model 3")
+    share.record(brain, "memory", car, True, "ai")
+    assert not share.is_shared(brain, "memory", car)
+    assert share.shared_items(brain, "memory") == []
