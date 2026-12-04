@@ -33,7 +33,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import actions, commands, config, extract, knowledge, mcp_server, selfknow, songs, storage, vault, voiceauth
+from . import actions, commands, config, extract, knowledge, mcp_server, selfknow, share, songs, storage, vault, voiceauth
 from .agent import Agent, AgentError, Conversation
 from .lights import Lights
 from .camera import Camera, SET_CAMERA_MODE_TOOL
@@ -161,6 +161,7 @@ async def lifespan(_: FastAPI):
     await asyncio.to_thread(selfknow.publish)   # "How Astra works" into the vault
     try:
         mcp_server.token()   # Claude Code's key, made once
+        mcp_server.token(config.VORTEX_TOKEN_FILE)   # VORTEX's smaller key, made once
     except OSError as e:
         log.warning("mcp key: %s", e)
     from . import brainmap
@@ -217,7 +218,9 @@ async def lifespan(_: FastAPI):
     spotify.on_change = music_changed
     listening = asyncio.create_task(spotify.run())
     viewing = asyncio.create_task(tv.run())
+    sharing = asyncio.create_task(share.run(lambda: brain, lambda: agent, config.OWNER_NAME))
     yield
+    sharing.cancel()
     if light_sync is not None:
         await light_sync.stop()
     viewing.cancel()

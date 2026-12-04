@@ -52,6 +52,9 @@ VAULT_DIR = Path(os.getenv("ASTRA_VAULT_DIR", str(SHARED_DIR / "Astra Brain"))).
 # Claude Code (and other agents) reach the brain at /mcp with this key, kept in
 # ~/astra-data/mcp-token (made on first start). Empty file = /mcp switched off.
 MCP_TOKEN_FILE = DATA_DIR / "mcp-token"
+# VORTEX (the owner's work assistant) gets its own, smaller key: only the Sharable
+# folder, the projects and the memories Astra decided to share (see share.py).
+VORTEX_TOKEN_FILE = DATA_DIR / "vortex-token"
 
 # Camera (M7): Frigate + Mosquitto + ntfy on this laptop (server/deploy/camera).
 CAMERA_NAME = os.getenv("ASTRA_CAMERA_NAME", "room")

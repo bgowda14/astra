@@ -9,6 +9,8 @@
       04-Claude-Code/                   daily logs of Claude Code sessions (from the Mac at 04:00)
       05-Astra/                         written by Astra: conversations, memories, notes, lessons
       06-System/                        how the brain works
+      07-Sharable/                      what VORTEX (the work assistant) may read: Astra's Shared-Memory.md
+                                        plus any file put here (see share.py)
 
 The vault holds documents; brain.db holds the quick facts. Agents search first
 and open only the files a search points to. Writing from outside (Claude Code)
@@ -27,10 +29,10 @@ from . import config
 
 log = logging.getLogger("astra.vault")
 
-INBOX, ABOUT, PROJECTS, IDEAS, CLAUDE, ASTRA, SYSTEM = (
-    "00-Inbox", "01-About-Me", "02-Projects", "03-Ideas", "04-Claude-Code", "05-Astra", "06-System")
-FOLDERS = (INBOX, ABOUT, PROJECTS, IDEAS, CLAUDE, ASTRA, SYSTEM)
-WRITABLE = (INBOX, ABOUT, PROJECTS, IDEAS, CLAUDE)
+INBOX, ABOUT, PROJECTS, IDEAS, CLAUDE, ASTRA, SYSTEM, SHARABLE = (
+    "00-Inbox", "01-About-Me", "02-Projects", "03-Ideas", "04-Claude-Code", "05-Astra", "06-System", "07-Sharable")
+FOLDERS = (INBOX, ABOUT, PROJECTS, IDEAS, CLAUDE, ASTRA, SYSTEM, SHARABLE)
+WRITABLE = (INBOX, ABOUT, PROJECTS, IDEAS, CLAUDE, SHARABLE)
 MAX_READ = 40_000
 MAX_WRITE = 2_000_000
 
@@ -42,6 +44,7 @@ Everything Astra and Claude Code know, in one place. Search Astra first; the fil
 - [[00-Inbox]]: drop anything here; sort it later
 - [[02-Projects/00-Project-Index|Projects]]: everything you've built
 - [[03-Ideas]]: ideas worth keeping
+- [[07-Sharable/Shared-Memory|Sharable]]: what VORTEX may see (Astra decides; projects are shared too)
 - [[04-Claude-Code]]: what we did in Claude Code, day by day
 - [[05-Astra/Lessons|Lessons]]: how you want Astra to do things (learned from your corrections)
 - [[05-Astra/Memories/Sir|What Astra remembers]], [[05-Astra/Notes|Notes]], [[05-Astra/Reminders|Reminders]]

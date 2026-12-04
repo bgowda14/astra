@@ -37,3 +37,4 @@ def vault_in_tmp(tmp_path, monkeypatch):
     """The vault lives on the shared drive in real use; tests never touch it."""
     monkeypatch.setattr(config, "VAULT_DIR", tmp_path / "Astra Brain")
     monkeypatch.setattr(config, "MCP_TOKEN_FILE", tmp_path / "mcp-token")
+    monkeypatch.setattr(config, "VORTEX_TOKEN_FILE", tmp_path / "vortex-token")
