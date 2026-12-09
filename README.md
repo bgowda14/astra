@@ -58,7 +58,13 @@ searches go to those services. Speech is turned into text on the phone.
 3. **Mac app** (optional, macOS 26 or later): `desktop/build.sh --open`. See [desktop/README.md](desktop/README.md).
 4. **Camera** (optional): see the scripts in `server/deploy/`.
 
-Server tests: `cd server && uv run pytest`
+Server tests (293 pass locally, also run in CI on every change to `server/`):
+
+```bash
+cd server && uv run pytest
+```
+
+The Swift apps have no automated tests yet.
 
 ## How it was built
 
