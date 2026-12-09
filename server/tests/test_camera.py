@@ -204,14 +204,14 @@ async def test_failed_login_is_reported_not_hidden(cam, monkeypatch):
     assert state["privacy"] is None and state["privacy_error"]   # unknown lens is reported, not faked
 
 
-def test_live_relay_only_when_privacy_is_off(monkeypatch):
+def test_live_relay_only_when_privacy_is_off(cam, monkeypatch):
     from astra_core import main
     monkeypatch.setattr(main, "TRUSTED_LOCAL", main.TRUSTED_LOCAL | {"100.64.0.10"})
 
     class Scope:
         scope = {"server": ("100.64.0.10", 8000)}
 
-    c = camera_mod.Camera()
+    c = cam
     monkeypatch.setattr(main, "camera", c)
     c.privacy = True
     assert not main.live_allowed(Scope())
