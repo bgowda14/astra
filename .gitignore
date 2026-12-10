@@ -16,3 +16,10 @@ Local.xcconfig
 description.md
 docs/
 .claude/
+
+# Local tooling that must never be published
+tizenbrew/
+.obsidian/
+.stfolder/
+*.p12
+*.pem
