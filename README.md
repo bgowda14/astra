@@ -43,11 +43,28 @@ play something on the TV, set a reminder or tell you what your day looks like.
   extraction; on the server, WeSpeaker for speaker recognition and Kokoro as the backup voice
 - **Camera:** Frigate with MobileNet v2 on OpenVINO, Mosquitto, ntfy, Docker Compose
 
-## What leaves the house
+## Privacy and security
 
-Memory and recordings are stored on the home server. Conversations go to the language model
-providers (OpenAI, Google), email text goes to OpenAI for sorting, and web searches and video
-searches go to those services. Speech is turned into text on the phone.
+**Stored on the home server:** conversations, memories, notes, voiceprints, camera recordings and backups.
+
+**Sent to outside services:**
+
+| What | Where |
+|---|---|
+| The current request with the few relevant memories | OpenAI, or Gemini if OpenAI fails |
+| Conversation text, for learning facts | Google Gemini |
+| Reply text, for the voice | OpenAI |
+| Email subjects and snippets, for sorting | the language model provider |
+| Search queries | the search services |
+| Camera alerts (short text and a home-network link) | ntfy.sh |
+
+Speech is turned into text on the phone.
+
+**Access control is mainly the network.** The server refuses connections that do not arrive over
+Tailscale, its own hotspot or the machine itself. Within that network, device controls are not behind
+a user login. Private notes are limited to listed devices, and personal requests by voice need a
+recognised voice or passphrase. Run it only on a private tailnet you control, and never expose port
+8000 to the internet.
 
 ## Setting it up
 
@@ -64,8 +81,25 @@ Server tests (293 pass locally, also run in CI on every change to `server/`):
 cd server && uv run pytest
 ```
 
-The Swift apps have no automated tests yet.
+## Troubleshooting
+
+- **Is the server up?** `curl http://<server>:8000/health`
+- **Server logs:** `journalctl --user -u astra-core -f` on the server.
+- **The app cannot connect:** check that both devices are on Tailscale and that the server name in
+  `Local.xcconfig` is correct. Connections from other networks are refused on purpose.
+
+## Known limitations
+
+- Built and tested for one home; device integrations assume that hardware.
+- Cannot send email, edit or delete calendar events, or recognise faces.
+- Needs the internet: the language models and main voice are online services.
+- Camera video clip saving is not yet reliable.
+- The Swift apps have no automated tests.
 
 ## How it was built
 
 Designed and directed by me, and written with the help of an AI coding assistant (Claude Code).
+
+## License
+
+[Apache License 2.0](LICENSE)
