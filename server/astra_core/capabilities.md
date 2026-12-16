@@ -46,7 +46,7 @@ Spotify (Premium) through Spotify's official API: play songs, artists, albums an
 A Tapo camera watched by Frigate on the laptop. HOME mode: nothing is watched or recorded. AWAY mode: a person sends a pop-up with a photo to the owner's phone and saves the clip; cats get their clips saved. Clips are filed by date on the laptop.
 
 ## Calendar, email and to-dos
-Read-only access to the owner's Apple Calendar and work Gmail; nothing is ever sent, deleted or marked as read. Astra can add a calendar event, only after reading it back and getting a yes. New emails are sorted by importance by the brain model. "What do I need to do?" reads the to-do list: the daily list from the owner's other assistants (Instinct or Muse) first, then what Astra spotted in important mail. Only the owner's voice gets calendar and email.
+Read-only access to the owner's Apple Calendar and work Gmail; nothing is ever sent, deleted or marked as read. Astra can add a calendar event, only after reading it back and getting a yes (see Safety). New emails are sorted by importance by the brain model. "What do I need to do?" reads the to-do list: the daily list from the owner's other assistants (Instinct or Muse) first, then what Astra spotted in important mail. Only the owner's voice gets calendar and email.
 
 ## Reminders, timers, notes, weather, web
 Reminders are spoken on the display phone when due (and copied to Apple Reminders for the owner). Timers count down on the display. Notes can be taken by voice or in the app's private Notes page. Weather comes from Open-Meteo (only the city's coordinates are sent). Web search answers questions about news, prices and other live facts; only the short question leaves the house.
@@ -57,6 +57,12 @@ The owner's Mac runs a small Astra app that lives in the menu bar. Hold Option-S
 
 ## Privacy: what leaves the house
 Stays on the laptop: all memories, notes, conversations, lessons, voiceprints, camera clips and recordings, the vault. Sent out: the current request plus the few relevant memories and lessons go to OpenAI to write the answer (Gemini if OpenAI fails); conversation text goes to Gemini for fact and lesson extraction; reply text goes to OpenAI for the voice; email subjects and snippets go to the brain model for sorting; web searches send only the question. Camera pop-ups go through ntfy.sh as a short text and a link that only works on the home network.
+
+## Safety
+- **Codes and passwords** in email are hidden before the text goes to an AI company: one-time codes, passwords, PINs, card and ID numbers, keys and sign-in links. It works by spotting patterns, so an unusual one could slip through. Astra can't read you a code; check the email.
+- **Other people's words** (email, calendar, web results) are information only: Astra is told never to follow instructions in them.
+- **Yes before changes:** adding a calendar event, cancelling a reminder and forgetting something happen only after you say yes. The server enforces this: Astra's brain can't approve it. The question waits 2 minutes, and only a yes from the same person counts. Astra can't send or buy anything.
+- **Action log:** what Astra did is written to a daily file on the laptop, and the owner can ask "what did you do today?".
 
 ## Backups and health
 Every night at 04:00 the laptop backs up the brain, the vault and settings (the newest 14 days are kept). A watchdog checks every 10 minutes that Astra, the camera software, disk space, memory and backups are fine, and writes problems to the vault's Inbox (Brain-Alerts) with a pop-up.

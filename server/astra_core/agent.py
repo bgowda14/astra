@@ -133,6 +133,7 @@ class Agent:
         # Filled in by main.py (e.g. set_lights). Only the OpenAI brain uses them.
         self.tools: dict[str, tuple[dict, object]] = {}
         self.on_tool = None   # called with (name, args) before each tool runs (main.py notes the turn's actions)
+        self.on_result = None  # called with (name, args, result) after it (main.py logs it)
 
     @property
     def available(self) -> bool:
@@ -383,10 +384,13 @@ class Agent:
             self.on_tool(name, args)
         try:
             log.info("brain uses %s %s", name, args)
-            return await entry[1](args)
+            result = await entry[1](args)
         except Exception as e:
             log.exception("tool %s failed", name)
-            return {"ok": False, "error": str(e)}
+            result = {"ok": False, "error": str(e)}
+        if self.on_result:
+            self.on_result(name, args, result)
+        return result
 
 
 class _RetryNext(Exception):

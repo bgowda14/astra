@@ -33,7 +33,8 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import actions, commands, config, extract, knowledge, mcp_server, selfknow, share, songs, storage, vault, voiceauth
+from . import actions, commands, config, extract, knowledge, mcp_server, safety, selfknow, share, songs, storage, vault, voiceauth
+from .safety import gate
 from .agent import Agent, AgentError, Conversation
 from .lights import Lights
 from .camera import Camera, SET_CAMERA_MODE_TOOL
@@ -110,6 +111,28 @@ turn_actions: contextvars.ContextVar[list | None] = contextvars.ContextVar("acti
 
 # Set when a tool turned someone away because Astra isn't sure who's speaking.
 passphrase_wanted: contextvars.ContextVar[bool] = contextvars.ContextVar("passphrase_wanted", default=False)
+# The questions a tool left for Astra to ask this turn before it does anything.
+turn_questions: contextvars.ContextVar[list | None] = contextvars.ContextVar("questions", default=None)
+
+
+def ask_first(action: str, args: dict, question: str, run) -> dict:
+    """Holds an action until the person says yes. Code asks the question, not the brain."""
+    asked = turn_questions.get()
+    if asked:
+        return {"ok": False, "error": "Something else is already waiting for a yes. One thing at a time."}
+    gate.ask(current_speaker.get(), action, args, question, run)
+    if asked is not None:
+        asked.append(question)
+    return {"ok": False, "waiting_for_yes": True,
+            "note": "Not done yet. Astra asks them the question itself after your reply: don't ask it too, "
+                    "don't say it's done, and keep your reply to a few words."}
+
+
+def _log_tool(name: str, args: dict, result: dict) -> None:
+    if result.get("waiting_for_yes"):
+        return   # logged by the gate
+    ok = result.get("ok", True) is not False
+    safety.record(current_speaker.get(), name, args, "done" if ok else f"failed: {result.get('error', '')}")
 
 
 def needs_passphrase(what: str) -> dict:
@@ -173,6 +196,7 @@ async def lifespan(_: FastAPI):
         light_sync = TVLightSync(lights, tv.address, watch=youtube_cast.follow)
     if hasattr(agent, "on_tool"):
         agent.on_tool = _note_action
+        agent.on_result = _log_tool
     tv.on_failure = announce   # "it never started" is said out loud, even after Astra answered
     if hasattr(agent, "tools"):   # the OpenAI brain can act on the lights
         agent.tools["set_lights"] = (SET_LIGHTS_TOOL, tool_set_lights)
@@ -195,6 +219,7 @@ async def lifespan(_: FastAPI):
         agent.tools["search_memory"] = (actions.SEARCH_MEMORY_TOOL, tool_search_memory)
         agent.tools["about_yourself"] = (actions.ABOUT_YOURSELF_TOOL, tool_about_yourself)
         agent.tools["ask_claude"] = (actions.ASK_CLAUDE_TOOL, tool_ask_claude)
+        agent.tools["action_log"] = (actions.ACTION_LOG_TOOL, tool_action_log)
     if day_watcher is None:
         day_watcher = day_mod.DayWatcher(on_change=day_changed)
     if camera is None:
@@ -899,14 +924,37 @@ async def answer(session: Session, msg: dict) -> None:
     current_text.set(text)
     turn_actions.set([])
     passphrase_wanted.set(False)
+    turn_questions.set([])
     use_title = session.title_due()
     owners = [title, "household"] if title else []
+
+    # The answer to "shall I?": only this, said by the same person, approves it.
+    if title is None and safety.is_yes(text) and gate.anyone_waiting():
+        await say(session, rid, "I couldn't tell that was you. Say \u201cyes, go ahead, Astra\u201d.", None)
+        return
+    if (waiting_on := gate.take(title)) is not None:
+        yes, no = safety.is_yes(text), safety.is_no(text)
+        safety.record(title, waiting_on.action, waiting_on.args,
+                      "approved" if yes else "declined" if no else "dropped: no yes")
+        if yes or no:
+            try:
+                reply = await waiting_on.run() if yes else "Okay, I haven't."
+            except Exception as e:
+                log.warning("approved %s failed: %s", waiting_on.action, e)
+                reply = f"That didn't work: {day_mod._short(e)}"
+                safety.record(title, waiting_on.action, waiting_on.args, f"failed: {e}")
+            session.conversation.add(text, reply)
+            session.last_reply_at = time.time()
+            await say(session, rid, reply, title)
+            await asyncio.to_thread(brain.log_turn, session.client, title, text, reply, "astra")
+            return
 
     # Short TV commands first (instant, no AI), then memory commands (remember,
     # forget, notes, reminders).
     reply = (await light_sync_fast(text) or await tv_fast(text)
              or await commands.handle(text, title, session, brain, agent))
     if reply:
+        safety.record(title, "instant_command", {"said": text}, reply)
         spoken = with_title(reply, title) if use_title else reply
         session.last_reply_at = time.time()
         await say(session, rid, spoken, title)
@@ -942,10 +990,18 @@ async def answer(session: Session, msg: dict) -> None:
                 speech.add(s)
         for s in split_sentences(pending, final=True)[0]:
             speech.add(s)
+        for question in turn_questions.get():
+            delta = f" {question}" if parts else question
+            parts.append(delta)
+            await session.send({"type": "reply_delta", "id": rid, "text": delta})
+            for s in split_sentences(question, final=True)[0]:
+                speech.add(s)
         reply = "".join(parts).strip()
         if not reply:
             raise AgentError("empty")
     except AgentError as e:
+        if turn_questions.get():
+            gate.take(title)   # they never heard the question
         holding.cancel()
         await speech.finish()
         err = Speech(session, rid)
@@ -993,6 +1049,7 @@ async def learn(title: str, user: str, reply: str, before: tuple[str, str, str] 
             for f in await extract.facts(agent, title, user, reply, related):
                 await asyncio.to_thread(brain.add, f["owner"], f["text"], "conversation",
                                         f["replaces"] if f["replaces"] in ids else None)
+                safety.record(title, "learned_fact", {"text": f["text"]})
         if extract.sounds_like_feedback(user):
             prev_user, prev_reply, prev_actions = before or ("", "", "none")
             known = await asyncio.to_thread(brain.lessons_for, f"{prev_user} {user}", owners, 8, 0.3)
@@ -1001,6 +1058,7 @@ async def learn(title: str, user: str, reply: str, before: tuple[str, str, str] 
                                                 user, reply, actions, known):
                 await asyncio.to_thread(brain.add_lesson, lesson["owner"], lesson["text"], "correction",
                                         lesson["replaces"] if lesson["replaces"] in ids else None)
+                safety.record(title, "learned_lesson", {"text": lesson["text"]})
     except Exception:
         log.exception("learning from a conversation failed")
 
@@ -1166,7 +1224,7 @@ async def tool_get_calendar(args: dict) -> dict:
     except Exception as e:
         return {"ok": False, "error": day_mod._short(e)}
     now = datetime.now().astimezone()
-    return {"ok": True, "events": [e.spoken(now) for e in events[:40]] or ["Nothing scheduled."]}
+    return {"ok": True, "events": [e.spoken(now) for e in events[:40]] or ["Nothing scheduled."], "note": safety.OUTSIDE}
 
 
 async def tool_check_email(args: dict) -> dict:
@@ -1185,7 +1243,8 @@ async def tool_check_email(args: dict) -> dict:
     mails = [m for m in day.mail
              if (only == "all" or (only == "unread" and m.unread) or m.kind == only)
              and (not about or about in f"{m.sender} {m.subject} {m.summary}".lower())]
-    return {"ok": True, "emails": [m.spoken() for m in mails[:12]] or ["No matching emails in the last 3 days."]}
+    return {"ok": True, "emails": [m.spoken() for m in mails[:12]] or ["No matching emails in the last 3 days."],
+            "note": safety.OUTSIDE}
 
 
 async def tool_get_todos(args: dict) -> dict:
@@ -1199,7 +1258,8 @@ async def tool_get_todos(args: dict) -> dict:
         day = await day_watcher.refresh()
     if day.mail_error:
         return {"ok": False, "error": day.mail_error}
-    return {"ok": True, "todos": [t.spoken() for t in day.todos[:15]] or ["Nothing on the list."]}
+    return {"ok": True, "todos": [t.spoken() for t in day.todos[:15]] or ["Nothing on the list."],
+            "note": safety.OUTSIDE}
 
 
 async def tool_mark_todo_done(args: dict) -> dict:
@@ -1265,8 +1325,16 @@ async def tool_cancel_reminder(args: dict) -> dict:
     who = _speaker_owner()
     if who is None:
         return needs_passphrase("change reminders")
-    gone = await asyncio.to_thread(brain.cancel_reminder, str(args.get("about", "")), [who, "household"])
-    return {"ok": True, "cancelled": gone.text} if gone else {"ok": False, "error": "No reminder like that."}
+    found = await asyncio.to_thread(brain.find_reminder, str(args.get("about", "")), [who, "household"])
+    if not found:
+        return {"ok": False, "error": "No reminder like that."}
+
+    async def run() -> str:
+        await asyncio.to_thread(brain.drop_reminder, found)
+        return f"Cancelled the reminder to {found.text}."
+
+    return ask_first("cancel_reminder", {"about": found.text},
+                     f"Cancel the reminder to {found.text}, {commands.when(found.due)}? Yes or no?", run)
 
 
 async def tool_set_timer(args: dict) -> dict:
@@ -1290,7 +1358,7 @@ async def tool_cancel_timer(args: dict) -> dict:
 
 
 async def tool_add_calendar_event(args: dict) -> dict:
-    """Writes to the owner's calendar: their voice only; Astra has already asked them to confirm."""
+    """Writes to the owner's calendar: their voice only, and only after they say yes."""
     if current_speaker.get() is None:
         return needs_passphrase("change the calendar")
     if current_speaker.get() != "sir":
@@ -1302,17 +1370,19 @@ async def tool_add_calendar_event(args: dict) -> dict:
         return {"ok": False, "error": "I need a title and a valid start time."}
     if start < datetime.now().astimezone() - timedelta(hours=1) and not all_day:
         return {"ok": False, "error": "That time has already passed."}
-    try:
-        name = await asyncio.to_thread(
-            actions.add_event, title, start, int(args.get("minutes") or 60), all_day,
-            str(args.get("location", "")), day_mod._accounts())
-    except Exception as e:
-        log.warning("add event failed: %s", e)
-        return {"ok": False, "error": day_mod._short(e)}
-    if day_watcher:
-        asyncio.create_task(day_watcher.refresh())   # show it on the Calendar page
-    return {"ok": True, "added": title, "calendar": name,
-            "when": "all day " + start.strftime("%A %b %d") if all_day else commands.when(start)}
+    minutes, location = int(args.get("minutes") or 60), str(args.get("location", ""))
+    said_when = f"all day on {start:%A, %B} {start.day}" if all_day else commands.when(start)
+
+    async def run() -> str:
+        name = await asyncio.to_thread(actions.add_event, title, start, minutes, all_day, location,
+                                       day_mod._accounts())
+        if day_watcher:
+            asyncio.create_task(day_watcher.refresh())   # show it on the Calendar page
+        return f"Added {title} to {name}, {said_when}."
+
+    place = f" at {location}" if location else ""
+    return ask_first("add_calendar_event", {"title": title, "start": start.isoformat(), "location": location},
+                     f"Add \u201c{title}\u201d to your calendar {said_when}{place}? Yes or no?", run)
 
 
 async def tool_web_search(args: dict) -> dict:
@@ -1324,7 +1394,7 @@ async def tool_web_search(args: dict) -> dict:
     except Exception as e:
         log.warning("web search failed: %s", str(e)[:160])
         return {"ok": False, "error": "I couldn't reach the internet just now."}
-    return {"ok": True, "answer": text or "Nothing useful came back."}
+    return {"ok": True, "answer": text or "Nothing useful came back.", "note": safety.OUTSIDE}
 
 
 async def tool_search_memory(args: dict) -> dict:
@@ -1359,6 +1429,14 @@ async def tool_search_memory(args: dict) -> dict:
         except OSError as e:
             log.warning("vault search: %s", e)
     return {"ok": True, "found": lines} if lines else {"ok": True, "found": [], "note": "Nothing matching."}
+
+
+async def tool_action_log(args: dict) -> dict:
+    """What Astra did: for the owner's voice only, since it covers everyone."""
+    if (refused := _owner_only()) is not None:
+        return refused
+    lines = await asyncio.to_thread(safety.recent, str(args.get("day") or ""))
+    return {"ok": True, "done": lines or ["Nothing logged that day."]}
 
 
 async def tool_about_yourself(args: dict) -> dict:
@@ -1734,8 +1812,13 @@ def is_owner_device(session: Session, msg: dict) -> bool:
     return True
 
 
+APP_ACTIONS = ("lights", "timer_cancel", "music_control", "todo_done", "camera_live", "camera_mode")
+
+
 async def handle(session: Session, msg: dict) -> None:
     kind = msg.get("type")
+    if kind in APP_ACTIONS:   # a tap in the app
+        safety.record(session.title, f"app_{kind}", {k: v for k, v in msg.items() if k not in ("type", "audio")})
     if kind == "hello":
         session.client = str(msg.get("client") or "unknown")
         session.brief = msg.get("brief") is True

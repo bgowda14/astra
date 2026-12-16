@@ -4,7 +4,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
-from astra_core import actions, config, main
+from astra_core import actions, config, main, safety
 
 
 def test_timers_count_down_and_ring(tmp_path):
@@ -79,7 +79,9 @@ async def test_reminder_needs_a_known_voice_and_a_future_time(mem):
     assert out["ok"]
     listed = await main.tool_list_reminders({})
     assert "call mum" in listed["reminders"][0]
-    assert (await main.tool_cancel_reminder({"about": "call mum"}))["ok"]
+    asked = await main.tool_cancel_reminder({"about": "call mum"})
+    assert asked["waiting_for_yes"] and "call mum" in (await main.tool_list_reminders({}))["reminders"][0]
+    assert "Cancelled" in await safety.gate.take("sir").run()
     assert (await main.tool_list_reminders({}))["reminders"] == ["None."]
 
 
@@ -109,7 +111,9 @@ async def test_only_kath_changes_his_calendar(monkeypatch):
     monkeypatch.setattr(actions, "add_event", lambda *a: seen.update(args=a) or "Home")
     monkeypatch.setattr(main, "day_watcher", None)
     out = await main.tool_add_calendar_event({"title": "Dentist", "start": future(30), "minutes": 30})
-    assert out["ok"] and out["calendar"] == "Home" and seen["args"][0] == "Dentist" and seen["args"][2] == 30
+    assert out["waiting_for_yes"] and not seen          # nothing is written before the yes
+    assert "Home" in await safety.gate.take("sir").run()
+    assert seen["args"][0] == "Dentist" and seen["args"][2] == 30
 
 
 @pytest.mark.asyncio

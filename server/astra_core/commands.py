@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 
 from . import config, extract, knowledge
 from .memory import Brain, in_future, now
+from .safety import gate
 
 _FORGET = re.compile(r"^(?:hey\s+)?(?:astra[,\s]+)?(?:please\s+)?forget\s+(?:that\s+|about\s+|the fact that\s+)?(?P<what>.+)$", re.I)
 _RULE = re.compile(r"^(?:the\s+|that\s+)?(?:lesson|rule)s?\s+(?:about|for|on)\s+(?P<what>.+)$", re.I)
@@ -132,6 +133,24 @@ def when(dt: datetime) -> str:
     return f"on {dt:%B} {dt.day} at {clock}"
 
 
+def _ask_to_forget(owner: str, found, drop, done: str) -> str:
+    async def run() -> str:
+        await asyncio.to_thread(drop, found)
+        return done
+
+    short = found.text.rstrip(".")
+    return gate.ask(owner, "forget", {"text": short}, f"Forget this: \u201c{short}\u201d? Yes or no?", run)
+
+
+def ask_to_cancel(owner: str, brain: Brain, found) -> str:
+    async def run() -> str:
+        await asyncio.to_thread(brain.drop_reminder, found)
+        return f"Cancelled the reminder to {found.text}."
+
+    return gate.ask(owner, "cancel_reminder", {"about": found.text},
+                    f"Cancel the reminder to {found.text}, {when(found.due)}? Yes or no?", run)
+
+
 # Set by main: called with (owner, task, due) after a reminder is saved (e.g. to copy it to Apple Reminders).
 on_reminder_added = None
 
@@ -173,12 +192,17 @@ async def handle(text: str, title: str | None, session, brain: Brain, agent) -> 
         what = m.group("what")
         rule = _RULE.match(what)
         if rule:   # "forget the lesson about songs": only the lessons
-            gone = await asyncio.to_thread(brain.forget_lesson, rule.group("what"), owners)
-            return "Done, I'll stop doing it that way." if gone else "I don't have a lesson like that."
-        gone = await asyncio.to_thread(brain.forget, what, owners)
-        if not gone:
-            gone = await asyncio.to_thread(brain.forget_lesson, what, owners)
-        return "Done, I've forgotten that." if gone else "I don't have anything like that remembered."
+            found = await asyncio.to_thread(brain.find_lesson, rule.group("what"), owners)
+            if not found:
+                return "I don't have a lesson like that."
+            return _ask_to_forget(title, found, brain.drop_lesson, "Done, I'll stop doing it that way.")
+        found = await asyncio.to_thread(brain.find_memory, what, owners)
+        if found:
+            return _ask_to_forget(title, found, brain.drop_memory, "Done, I've forgotten that.")
+        found = await asyncio.to_thread(brain.find_lesson, what, owners)
+        if found:
+            return _ask_to_forget(title, found, brain.drop_lesson, "Done, I've forgotten that.")
+        return "I don't have anything like that remembered."
 
     m = _NOTE.match(text.strip())
     if m:
@@ -189,8 +213,10 @@ async def handle(text: str, title: str | None, session, brain: Brain, agent) -> 
     if m:
         if not title:
             return session.ask_passphrase(text)
-        gone = await asyncio.to_thread(brain.cancel_reminder, m.group("what") or text, owners)
-        return f"Cancelled the reminder to {gone.text}." if gone else "I couldn't find a reminder like that."
+        found = await asyncio.to_thread(brain.find_reminder, m.group("what") or text, owners)
+        if not found:
+            return "I couldn't find a reminder like that."
+        return ask_to_cancel(title, brain, found)
 
     if _REMIND.search(text):
         if not title:

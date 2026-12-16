@@ -114,9 +114,11 @@ def test_note_and_forget_commands(monkeypatch, tmp_path):
         ("Take a note: buy cat food", "sir-voice"),
         ("Remember that I like oat milk", "sir-voice"),
         ("Forget that I like oat milk", "sir-voice"),
+        ("Yes", "sir-voice"),
     ])
-    assert replies == ["Noted, sir.", "Noted. I'll remember that.", "Done, I've forgotten that."]
-    assert main.brain.stats() == {"conversations": 3, "memories": 0, "notes": 1, "reminders_upcoming": 0}
+    assert replies[:2] == ["Noted, sir.", "Noted. I'll remember that."]
+    assert replies[2].startswith("Forget this:") and replies[3] == "Done, I've forgotten that."
+    assert main.brain.stats() == {"conversations": 4, "memories": 0, "notes": 1, "reminders_upcoming": 0}
 
 
 def test_reminder_with_and_without_a_time(monkeypatch, tmp_path):

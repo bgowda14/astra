@@ -198,15 +198,21 @@ class Brain:
 
     def forget(self, about: str, owners: list[str]) -> Memory | None:
         """Forgets the memory that best matches `about` (if it's a clear match)."""
+        hit = self.find_memory(about, owners)
+        if hit:
+            self.drop_memory(hit)
+        return hit
+
+    def find_memory(self, about: str, owners: list[str]) -> Memory | None:
         hits = self.recall(about, owners, k=1, min_score=0.6)
-        if not hits:
-            return None
+        return hits[0] if hits else None
+
+    def drop_memory(self, hit: Memory) -> None:
         with self._lock:
-            self.db.execute("UPDATE memories SET active=0 WHERE id=?", (hits[0].id,))
+            self.db.execute("UPDATE memories SET active=0 WHERE id=?", (hit.id,))
             self.db.commit()
-        log.info("forgot: %s", hits[0].text)
+        log.info("forgot: %s", hit.text)
         self._vault_memories()
-        return hits[0]
 
     def _closest(self, vec: np.ndarray, owners: list[str]) -> Memory | None:
         hits = self._search(vec, owners, 1, -1.0)
@@ -263,14 +269,20 @@ class Brain:
             return [Memory(r["id"], r["created"], r["owner"], r["text"], r["source"]) for r in rows]
 
     def forget_lesson(self, about: str, owners: list[str]) -> Memory | None:
+        hit = self.find_lesson(about, owners)
+        if hit:
+            self.drop_lesson(hit)
+        return hit
+
+    def find_lesson(self, about: str, owners: list[str]) -> Memory | None:
         hits = self.lessons_for(about, owners, k=1, min_score=0.6)
-        if not hits:
-            return None
+        return hits[0] if hits else None
+
+    def drop_lesson(self, hit: Memory) -> None:
         with self._lock:
-            self.db.execute("UPDATE lessons SET active=0 WHERE id=?", (hits[0].id,))
+            self.db.execute("UPDATE lessons SET active=0 WHERE id=?", (hit.id,))
             self.db.commit()
         self._vault_lessons()
-        return hits[0]
 
     def _lesson_hits(self, vec: np.ndarray, owners: list[str], k: int, min_score: float) -> list[Memory]:
         with self._lock:
@@ -456,19 +468,25 @@ class Brain:
         self._vault_reminders()
 
     def cancel_reminder(self, about: str, owners: list[str]) -> Reminder | None:
+        found = self.find_reminder(about, owners)
+        if found:
+            self.drop_reminder(found)
+        return found
+
+    def find_reminder(self, about: str, owners: list[str]) -> Reminder | None:
         pending = self.upcoming(owners, limit=50)
         if not pending:
             return None
         vecs = self.embedder.documents([r.text for r in pending])
         scores = vecs @ self.embedder.query(about)
         i = int(np.argmax(scores))
-        if scores[i] < 0.55:
-            return None
+        return pending[i] if scores[i] >= 0.55 else None
+
+    def drop_reminder(self, found: Reminder) -> None:
         with self._lock:
-            self.db.execute("UPDATE reminders SET cancelled=1 WHERE id=?", (pending[i].id,))
+            self.db.execute("UPDATE reminders SET cancelled=1 WHERE id=?", (found.id,))
             self.db.commit()
         self._vault_reminders()
-        return pending[i]
 
     # --- the Markdown vault ----------------------------------------------------
 

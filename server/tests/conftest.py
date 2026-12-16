@@ -1,6 +1,6 @@
 import pytest
 
-from astra_core import config
+from astra_core import config, safety
 
 
 @pytest.fixture(autouse=True)
@@ -20,6 +20,13 @@ def no_cloud_voice(monkeypatch):
 def no_live_weather(monkeypatch):
     """Tests never call the weather service."""
     monkeypatch.setattr(config, "WEATHER_ENABLED", False)
+
+
+@pytest.fixture(autouse=True)
+def safety_in_tmp(tmp_path, monkeypatch):
+    """The action log stays out of the real data folder, and no yes is left waiting."""
+    monkeypatch.setattr(safety, "log_folder", lambda: tmp_path / "actions")
+    safety.gate.clear()
 
 
 def next_of(ws, kind):
