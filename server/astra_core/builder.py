@@ -36,6 +36,7 @@ UV_CACHE = ROOT / "uv-cache"     # its own, so a build can't alter the packages 
 LIVE = HOME / "astra" / "server"
 UV = HOME / ".local" / "bin" / "uv"
 CLAUDE = HOME / ".local" / "bin" / "claude"
+GH = HOME / ".local" / "bin" / "gh"      # holds the GitHub sign-in; only used outside the box
 SIGN_IN = HOME / ".claude" / ".credentials.json"
 MODEL = os.getenv("ASTRA_BUILD_MODEL", "sonnet")
 BUILD_S = 40 * 60
@@ -93,12 +94,15 @@ def run(*args, cwd: Path | None = None, timeout: int = 300, check: bool = True, 
                           env={**os.environ, **(env or {})}, stdin=subprocess.DEVNULL)
     if check and done.returncode:
         log.error("%s failed: %s", " ".join(map(str, args[:4])), safety.redact((done.stderr or done.stdout)[-1500:]))
-        raise BuildError(f"A step went wrong on the laptop: {Path(str(args[0])).name} {args[1] if args[1:] else ''}.")
+        if "push" in args:
+            raise BuildError("I couldn't upload it to GitHub.")
+        raise BuildError("A step went wrong on the laptop. Claude can find it in the builder's log.")
     return done.stdout.strip()
 
 
 def git(*args, cwd: Path | None = None, **kw) -> str:
     return run("git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+               "-c", "credential.helper=", "-c", f"credential.https://github.com.helper=!{GH} auth git-credential",
                "-c", f"user.name={AUTHOR[0]}", "-c", f"user.email={AUTHOR[1]}", *args, cwd=cwd or REPO, **kw)
 
 

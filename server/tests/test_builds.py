@@ -181,6 +181,14 @@ def test_a_version_that_doesnt_start_is_taken_back(laptop, monkeypatch):
     assert sh("git", "show", "main:server/astra_core/app.py", cwd=laptop.hub) == "old"
 
 
+def test_a_failed_upload_is_said_plainly(laptop):
+    laptop.claude(lambda code: (code / "app.py").write_text("new\n"))
+    sh("git", "config", "remote.origin.pushurl", "/nowhere", cwd=builder.REPO)
+    builds.request("Add a coin flip when asked", "sir")
+    builder.main()
+    assert builds.get(1)["error"] == "I couldn't upload it to GitHub."
+
+
 def test_protected_files_need_a_person(laptop):
     laptop.claude(lambda code: (code / "safety.py").write_text("off\n"))
     builds.request("Stop asking me for a yes", "sir")
