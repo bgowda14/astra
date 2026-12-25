@@ -372,7 +372,7 @@ private final class IslandAudio {
         let request = SFSpeechAudioBufferRecognitionRequest()
         request.shouldReportPartialResults = true
         request.requiresOnDeviceRecognition = true   // the audio stays on the phone
-        // Apple asks for no more than 100 of these; song names come first.
+        // Apple asks for no more than 100 of these; names in the home come first.
         request.contextualStrings = Array(SpeechWords.all.prefix(100))
         let turn = heard.clear()
         task = Self.recognize(recognizer, request, into: heard, turn: turn)

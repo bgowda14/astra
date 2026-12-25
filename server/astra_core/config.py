@@ -94,6 +94,8 @@ OPENAI_MODEL = os.getenv("OPENAI_MODEL", "")
 WEB_SEARCH_MODEL = os.getenv("ASTRA_WEB_SEARCH_MODEL", "")   # empty: the main brain model
 # Main voice: OpenAI text-to-speech ("Marin", picked 2026-11-16). Empty voice =
 # use the local Kokoro voice only.
+# A better second listen to each request (hearing.py), e.g. gpt-transcribe. Empty: off, recordings stay home.
+HEARING_MODEL = os.getenv("ASTRA_HEARING_MODEL", "")
 OPENAI_TTS_MODEL = os.getenv("OPENAI_TTS_MODEL", "gpt-4o-mini-tts")
 OPENAI_TTS_VOICE = os.getenv("OPENAI_TTS_VOICE", "marin")
 OPENAI_TTS_INSTRUCTIONS = os.getenv("OPENAI_TTS_INSTRUCTIONS", (

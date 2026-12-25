@@ -58,7 +58,7 @@ play something on the TV, set a reminder or tell you what your day looks like.
 | Search queries | the search services |
 | Camera alerts (short text and a home-network link) | ntfy.sh |
 
-Speech is turned into text on the phone.
+Speech is turned into text on the phone. An optional second listen (`ASTRA_HEARING_MODEL`, off by default) sends the short recording to OpenAI for better names.
 
 **Access control is mainly the network.** The server refuses connections that do not arrive over
 Tailscale, its own hotspot or the machine itself. Within that network, device controls are not behind
@@ -75,7 +75,7 @@ recognised voice or passphrase. Run it only on a private tailnet you control, an
 3. **Mac app** (optional, macOS 26 or later): `desktop/build.sh --open`. See [desktop/README.md](desktop/README.md).
 4. **Camera** (optional): see the scripts in `server/deploy/`.
 
-Server tests (351 pass locally, also run in CI on every change to `server/`):
+Server tests (357 pass locally, also run in CI on every change to `server/`):
 
 ```bash
 cd server && uv run pytest

@@ -33,7 +33,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import actions, builds, commands, config, extract, knowledge, mcp_server, safety, selfknow, share, songs, storage, vault, voiceauth
+from . import actions, builds, commands, config, extract, hearing, knowledge, mcp_server, safety, selfknow, share, songs, storage, vault, voiceauth
 from .safety import gate
 from .agent import Agent, AgentError, Conversation
 from .lights import Lights
@@ -877,13 +877,26 @@ async def say(session: Session, rid, text: str, title: str | None, kind: str = "
     await session.send({"type": kind, "id": rid, "text": text, "title": title, "audio_chunks": chunks})
 
 
+async def hear_again(session: Session, text: str, clip: bytes) -> str:
+    """A better transcription when that is on. Never for a passphrase, for learning a
+    voice, or for the yes that approves something: those stay on the phone and laptop."""
+    private = (session.passphrase_for or session.active_enrollment() or wants_enrollment(text)
+               or voiceauth.said_outright(text) or re.search(r"pass\s*(?:phrase|word|code)", text, re.I)
+               or gate.anyone_waiting())
+    if private or not clip:
+        return text
+    music = re.search(r"\b(?:play|song|songs|music|youtube|video|queue|movie|film)\b", text, re.I)
+    return await hearing.better(text, clip, [*home_words(), *(songs.phrases() if music else [])])
+
+
 async def answer(session: Session, msg: dict) -> None:
     rid = msg.get("id")
     text = str(msg.get("text") or "").strip()
     if not text:
         return
     started = time.perf_counter()
-    embedding = await asyncio.to_thread(speakers.embed, decode_audio(msg))
+    clip = decode_audio(msg)
+    embedding, text = await asyncio.gather(asyncio.to_thread(speakers.embed, clip), hear_again(session, text, clip))
 
     # Learning a voice is a short scripted conversation, not a Gemini call.
     enrollment = session.active_enrollment()
@@ -1237,6 +1250,11 @@ def light_names() -> list[str]:
     if lights is None:
         return []
     return [b.name for b in lights.bulbs.values() if not re.fullmatch(r"Bulb \d+", b.name)]
+
+
+def home_words() -> list[str]:
+    """What the home has names for. These matter more than song names: every light request needs them."""
+    return [*light_names(), "Astra", "Linux", "ask Linux", "TizenTube", "Spotify"]
 
 
 def lights_summary() -> str:
@@ -1963,7 +1981,7 @@ async def handle(session: Session, msg: dict) -> None:
             "message": "Astra's brain is online.",
             "owner_device": session.owner_device,
             # Names the phone's speech recognizer should expect (Tamil and Kannada songs).
-            "words": [*songs.phrases(), *light_names()],
+            "words": list(dict.fromkeys([*home_words(), *songs.phrases()])),   # phones may use only the first 100
         })
     elif kind == "ping":
         await session.send({"type": "pong", "t": msg.get("t")})

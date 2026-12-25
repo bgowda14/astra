@@ -49,10 +49,10 @@ final class LightsStore {
     private var throttled: Task<Void, Never>?
     private var queued: (Bool?, Double?, Double?, Double?)?
 
-    var bulbs: [Bulb] = [
-        Bulb(id: 0, name: "Bulb 1"),
-        Bulb(id: 1, name: "Bulb 2"),
-    ]
+    /// The names are kept, so "turn on Fado" is understood before the server reports in.
+    private static let namesKey = "AstraBulbNames"
+    var bulbs: [Bulb] = (UserDefaults.standard.stringArray(forKey: namesKey) ?? ["Bulb 1", "Bulb 2"])
+        .enumerated().map { Bulb(id: $0.offset, name: $0.element) }
     /// When linked, the wheel, brightness and moods drive every bulb at once.
     var linked = true { didSet { if linked { syncToSelected() } } }
     var selected = 0
@@ -136,6 +136,7 @@ final class LightsStore {
                  hue: d["hue"] as? Double ?? 0.08, saturation: d["saturation"] as? Double ?? 0.7,
                  brightness: d["brightness"] as? Double ?? 0.8)
         }
+        UserDefaults.standard.set(bulbs.map(\.name), forKey: Self.namesKey)
         if !bulbs.indices.contains(selected) { selected = 0 }
     }
 

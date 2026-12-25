@@ -106,6 +106,11 @@ final class LocalAssistant {
     }
 
     private func lightsCommand(_ text: String, _ words: Set<String>) -> String? {
+        // One light by name ("turn on Fado", "the lamp", "only that one"): the server
+        // knows which bulb that is. What's below changes every light.
+        let named = lights.bulbs.contains { text.contains($0.name.lowercased()) }
+        if named || !words.isDisjoint(with: ["lamp", "bulb", "one", "other", "only", "just", "except"]) { return nil }
+
         let namesLights = !words.isDisjoint(with: ["light", "lights", "lamp", "lamps", "bulb", "bulbs", "lighting"])
         // "Movie mode" or "cozy lights" — but not "help me focus".
         // "Movie mode", "cozy lights", or just "back to cozy" right after a
