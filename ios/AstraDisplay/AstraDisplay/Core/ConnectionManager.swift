@@ -3,6 +3,8 @@ import Observation
 
 /// One piece of a reply from the brain.
 enum BrainEvent: Sendable {
+    /// What you really said, when the server heard it better than the phone.
+    case heard(String)
     /// More of the reply's text.
     case text(String)
     /// One sentence in Astra's voice (WAV).
@@ -385,6 +387,8 @@ final class ConnectionManager {
         if pending[id] != nil { lastEvent[id] = Date() }
         let chunks = msg["audio_chunks"] as? Int ?? 0
         switch type {
+        case "heard":
+            if let text = msg["text"] as? String { pending[id]?.yield(.heard(text)) }
         case "reply_delta":
             if let text = msg["text"] as? String { pending[id]?.yield(.text(text)) }
         case "reply_audio":

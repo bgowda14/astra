@@ -5,12 +5,12 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from astra_core import cloud_voice, config, hearing, lights as L, main, safety
+from astra_core import config, hearing, lights as L, main, safety
 
 
 def clip(seconds):
-    from astra_core.cloud_voice import RATE
-    return cloud_voice.pcm_to_wav(b"\0\0" * int(RATE * seconds))
+    """As the phone sends it (MicTap.recentAudio): bare 16 kHz 16-bit samples, no WAV header."""
+    return b"\0\0" * int(16000 * seconds)
 
 
 @pytest.fixture
@@ -48,10 +48,23 @@ def test_the_phones_words_stay_when_it_cant_be_trusted(heard, monkeypatch):
     heard.says = "Turn on Fado."
     assert better("Turn on Fato", seconds=8.0) == "Turn on Fato"      # its beginning may be cut off
     assert better("Turn on Fato", seconds=0.1) == "Turn on Fato"
+    assert better("Turn on Fato", seconds=40) == "Turn on Fato"
+    assert better("Turn on Fato and then read me everything on my calendar") != "Turn on Fado."   # part of it is missing
     monkeypatch.setattr(hearing, "WAIT_S", 0.05)
     heard.slow = 1
     started = time.monotonic()
     assert better("Turn on Fato") == "Turn on Fato" and time.monotonic() - started < 0.9
+
+
+def test_a_long_request_is_heard_again_too(heard):
+    assert better("Turn on Fato", seconds=15) == "Turn on Fado."
+
+
+def test_openai_is_sent_a_real_wav():
+    import io
+    import wave
+    with wave.open(io.BytesIO(hearing.to_wav(clip(2)))) as w:
+        assert (w.getframerate(), w.getnchannels(), w.getsampwidth(), w.getnframes()) == (16000, 1, 2, 32000)
 
 
 def test_off_unless_a_model_is_set(heard, monkeypatch):

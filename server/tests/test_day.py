@@ -169,3 +169,26 @@ async def test_todo_tools_are_kath_only():
 def test_digest_sent_from_your_own_gmail_counts(accounts):
     assert day_mod.is_digest("Alex", "me@example.com", "To-do list for today")
     assert not day_mod.is_digest("Alex", "me@example.com", "Lunch?")
+
+
+@pytest.mark.asyncio
+async def test_done_stays_done_in_instincts_next_list(tmp_path, monkeypatch):
+    monkeypatch.setattr(day_mod, "CACHE_FILE", tmp_path / "c.json")
+    monkeypatch.setattr(day_mod, "DONE_FILE", tmp_path / "d.json")
+    w = day_mod.DayWatcher()
+
+    def digest(key, *items):
+        w.cache["digest:" + key] = {"todos": [{"text": t, "who": who} for t, who in items]}
+        return [day_mod.Mail(key, "Instinct", "Your to-do list", time.time(), True, address="hi@instinct.example")]
+
+    w.day.todos = await w._todos(digest("d1", ("Reply to Dana at Acme to confirm the interview", "Acme")))
+    assert w.mark_done(w.day.todos[0].id)
+    later = digest("d2", ("Reply to Dana at Acme and confirm the interview", "Acme"),
+                   ("Send Acme the signed offer letter", "Acme"),
+                   ("Reply to Dana at Globex to confirm the interview", "Globex"))
+    left = [t.text for t in await w._todos(later)]
+    assert left == ["Send Acme the signed offer letter", "Reply to Dana at Globex to confirm the interview"]
+    again = day_mod.DayWatcher()          # after a restart
+    again.cache = w.cache
+    assert len(await again._todos(later)) == 2
+    assert not day_mod.same_todo("Pay rent by Jan 1", "", "Pay rent by Feb 1", "")

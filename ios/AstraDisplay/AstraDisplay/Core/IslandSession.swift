@@ -70,6 +70,9 @@ final class IslandSession {
             do {
                 let audio = IslandAudio()
                 try audio.start()
+                let began = Date()
+                await NewEars.ready(within: 1)
+                note("newer dictation: \(NewEars.state), \(Int(Date().timeIntervalSince(began) * 1000)) ms")
                 try audio.listen()
                 audio.chime()   // speak now
                 self.audio = audio
@@ -173,31 +176,38 @@ final class IslandSession {
 
         var started = Date()
         var heard = "", changed = Date()
+        var loud = Date(), room = 1.0   // when there was last a voice, and how loud the room is without one
         while !stopRequested {
             try? await Task.sleep(for: .milliseconds(150))
             let now = audio.snapshot()
             let fresh = now.text != heard
             if fresh { heard = now.text; changed = Date() }
+            room = min(room, now.level)
+            if now.level > max(0.3, room + 0.2) { loud = Date() }
             let quiet = Date().timeIntervalSince(changed)
+            let silent = Date().timeIntervalSince(loud)
             let waited = Date().timeIntervalSince(started)
-            // A pause ends it; longer after a single word or an "um".
-            let unfinished = VoiceEngine.isOnlyFiller(heard) || heard.split(separator: " ").count < 2
-            if !heard.isEmpty, quiet > (unfinished ? 2.8 : 1.8) {
+            // A pause ends it: no new words and no voice. In a noisy room (music, the TV)
+            // the sound never stops, so then no new words for longer is enough.
+            let pause = Self.pause(after: heard)
+            if !heard.isEmpty, quiet > pause, silent > 0.9 || quiet > max(pause, 2.6) {
                 // Astra's own voice coming back through the mic isn't you.
                 guard VoiceEngine.isEcho(heard, of: reply) else { break }
                 _ = audio.hush()
                 guard (try? audio.listen()) != nil else { break }
                 heard = ""
                 started = Date()
+                loud = Date()
                 continue
             }
             if heard.isEmpty, waited > (reply.isEmpty ? 8 : 7) { break }
-            if waited > 20 { break }
+            if waited > 27 { break }   // the mic keeps the last 30 s
             await show(.init(stage: .listening, heard: reply, text: heard, level: now.level), now: fresh)
         }
-        let clip = audio.voiceClip(seconds: min(Date().timeIntervalSince(started), 8))
+        let clip = audio.voiceClip(seconds: min(Date().timeIntervalSince(started), 27.5))
+        let ears = audio.usedNewEars ? "newer" : "older"
         let problem = audio.hush()
-        note("heard: \(heard.split(separator: " ").count) words\(problem.map { ", recognizer: \($0)" } ?? "")")
+        note("heard: \(heard.split(separator: " ").count) words (\(ears) dictation)\(problem.map { ", recognizer: \($0)" } ?? "")")
         if stopRequested {
             await show(.init(stage: .done, heard: reply, text: "Stopped."), now: true)
             return nil
@@ -210,16 +220,33 @@ final class IslandSession {
         return (heard, clip)
     }
 
+    /// How long a pause means you're finished: short after a whole request, longer
+    /// after an "um", a lone word, or one that needs something after it ("turn on the").
+    private static func pause(after heard: String) -> TimeInterval {
+        let words = heard.lowercased().split { !$0.isLetter && $0 != "'" }.map(String.init)
+        guard let last = words.last else { return 2.4 }
+        if words.count == 1, ["stop", "yes", "yeah", "no", "okay", "thanks", "cancel"].contains(last) { return 1.2 }
+        if words.count == 1 || VoiceEngine.isOnlyFiller(heard) || leadsOn.contains(last) { return 2.4 }
+        return 1.2
+    }
+
+    private static let leadsOn: Set<String> = [
+        "a", "an", "the", "and", "or", "but", "to", "of", "for", "with", "from", "at", "in", "by", "my", "your",
+        "is", "are", "if", "that", "because", "so", "then", "um", "uh", "like", "about", "called", "named",
+    ]
+
     /// Shows the brain's reply as it arrives and speaks it. Returns its text.
     private func answer(_ events: AsyncThrowingStream<BrainEvent, Error>, to question: String,
                         through audio: IslandAudio) async -> String {
-        var reply = "", fallback: String?
+        var reply = "", fallback: String?, question = question
         let clipsBefore = audio.clips
         func cut() -> Bool { stopRequested || listenAgain }
         do {
             for try await event in events {
                 if cut() { break }
                 switch event {
+                case .heard(let better):
+                    question = better
                 case .text(let delta):
                     reply += delta
                 case .audio(let wav):
@@ -344,6 +371,8 @@ private final class IslandAudio {
     private let recognizer = SFSpeechRecognizer(locale: Locale(identifier: "en-US"))
     private let speaker = Speaker()
     private var task: SFSpeechRecognitionTask?
+    private var analyzer: SpeechAnalyzer?
+    private var analysis: Task<Void, Never>?
     private var ends = Date.distantPast
     private(set) var clips = 0
 
@@ -377,6 +406,34 @@ private final class IslandAudio {
         let turn = heard.clear()
         task = Self.recognize(recognizer, request, into: heard, turn: turn)
         tap.setRequest(request)
+        startNewEars(turn: turn)
+    }
+
+    /// Apple's newer dictation, which hears better and knows every name in SpeechWords.
+    /// The older one keeps running beside it, so a request is never lost if this one
+    /// isn't ready or stops.
+    private func startNewEars(turn: Int) {
+        guard let (locale, format) = NewEars.found else { return }
+        let dictation = VoiceEngine.makeDictation(locale)
+        let analyzer = SpeechAnalyzer(modules: [dictation])
+        let (input, feed) = AsyncStream.makeStream(of: AnalyzerInput.self)
+        self.analyzer = analyzer
+        tap.setAnalyzerInput(feed, format: format)
+        let heard = heard
+        analysis = Task {
+            do {
+                let context = AnalysisContext()
+                context.contextualStrings[.general] = SpeechWords.all
+                try await analyzer.setContext(context)
+                try await analyzer.start(inputSequence: input)
+                var finished = ""
+                for try await result in dictation.results {
+                    let text = VoiceEngine.join(finished, String(result.text.characters))
+                    if result.isFinal { finished = text }
+                    heard.set(better: text.trimmingCharacters(in: .whitespaces), turn: turn)
+                }
+            } catch {}   // the older one carries on
+        }
     }
 
     /// Stops turning sound into words (the mic stays on). Returns what went
@@ -385,8 +442,17 @@ private final class IslandAudio {
         tap.setRequest(nil)
         task?.cancel()
         task = nil
+        tap.setAnalyzerInput(nil, format: nil)
+        analysis?.cancel()
+        analysis = nil
+        if let old = analyzer {
+            analyzer = nil
+            Task { await old.cancelAndFinishNow() }
+        }
         return heard.problem
     }
+
+    var usedNewEars: Bool { heard.usedBetter }
 
     func snapshot() -> (text: String, level: Double) { heard.snapshot }
 
@@ -467,10 +533,55 @@ private final class IslandAudio {
     }
 }
 
-/// What the mic and recognizer have learned, kept behind a lock.
+/// Whether Apple's newer dictation can be used here. Looked up once, then remembered
+/// while the app is in memory.
+@MainActor
+private enum NewEars {
+    private(set) static var found: (locale: Locale, format: AVAudioFormat)?
+    private(set) static var state = "not ready"
+    private static var looking: Task<Void, Never>?
+
+    /// Waits for the look-up, but not for long: the older recognizer can start without it.
+    static func ready(within seconds: Double) async {
+        if found == nil, looking == nil {
+            looking = Task {
+                await look()
+                looking = nil
+            }
+        }
+        let limit = Date().addingTimeInterval(seconds)
+        while looking != nil, Date() < limit { try? await Task.sleep(for: .milliseconds(25)) }
+    }
+
+    private static func look() async {
+        guard let locale = await DictationTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US")) else {
+            state = "not supported"
+            return
+        }
+        let probe = VoiceEngine.makeDictation(locale)
+        do {   // downloads Apple's English model the first time
+            if let install = try await AssetInventory.assetInstallationRequest(supporting: [probe]) {
+                state = "downloading"
+                try await install.downloadAndInstall()
+            }
+        } catch {
+            state = "download failed"
+            return
+        }
+        guard let format = await SpeechAnalyzer.bestAvailableAudioFormat(compatibleWith: [probe]) else {
+            state = "no audio format"
+            return
+        }
+        found = (locale, format)
+        state = "ready"
+    }
+}
+
+/// What the mic and recognizers have learned, kept behind a lock.
 private final class Heard: @unchecked Sendable {
     private let lock = NSLock()
     private var text = ""
+    private var better = ""   // from the newer dictation
     private var level = 0.0
     private var failure: String?
     private var turn = 0
@@ -480,6 +591,7 @@ private final class Heard: @unchecked Sendable {
         lock.withLock {
             turn += 1
             text = ""
+            better = ""
             failure = nil
             return turn
         }
@@ -493,8 +605,17 @@ private final class Heard: @unchecked Sendable {
         }
     }
 
+    func set(better new: String, turn from: Int) {
+        lock.withLock { if from == turn, !new.isEmpty { better = new } }
+    }
+
     func set(level new: Double) { lock.withLock { level = new } }
 
-    var snapshot: (text: String, level: Double) { lock.withLock { (text, level) } }
-    var problem: String? { lock.withLock { text.isEmpty ? failure : nil } }
+    var snapshot: (text: String, level: Double) { lock.withLock { (preferred ? better : text, level) } }
+    var usedBetter: Bool { lock.withLock { preferred } }
+    /// The newer one's words, unless it has fallen well behind the older one.
+    private var preferred: Bool {
+        !better.isEmpty && better.split(separator: " ").count * 2 >= text.split(separator: " ").count
+    }
+    var problem: String? { lock.withLock { text.isEmpty && better.isEmpty ? failure : nil } }
 }

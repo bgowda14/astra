@@ -903,7 +903,10 @@ async def answer(session: Session, msg: dict) -> None:
         return
     started = time.perf_counter()
     clip = decode_audio(msg)
+    phone_heard = text
     embedding, text = await asyncio.gather(asyncio.to_thread(speakers.embed, clip), hear_again(session, text, clip))
+    if text != phone_heard:   # so the card shows what Astra is really answering
+        await session.send({"type": "heard", "id": rid, "text": text})
 
     # Learning a voice is a short scripted conversation, not a Gemini call.
     enrollment = session.active_enrollment()

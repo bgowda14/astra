@@ -558,7 +558,7 @@ final class VoiceEngine {
         return true
     }
 
-    private static func makeDictation(_ locale: Locale) -> DictationTranscriber {
+    static func makeDictation(_ locale: Locale) -> DictationTranscriber {
         DictationTranscriber(locale: locale, contentHints: [], transcriptionOptions: [],
                              reportingOptions: [.volatileResults, .frequentFinalization], attributeOptions: [])
     }
@@ -607,7 +607,7 @@ final class VoiceEngine {
         }
     }
 
-    private static func join(_ a: String, _ b: String) -> String {
+    nonisolated static func join(_ a: String, _ b: String) -> String {
         guard !a.isEmpty else { return b }
         guard !b.isEmpty else { return a }
         return a.hasSuffix(" ") || b.hasPrefix(" ") ? a + b : a + " " + b
@@ -784,6 +784,8 @@ final class VoiceEngine {
         do {
             for try await event in events {
                 switch event {
+                case .heard:
+                    break
                 case .text(let delta):
                     show(shown + delta)
                 case .audio(let wav):
@@ -923,7 +925,7 @@ final class MicTap: @unchecked Sendable {
     private static let rate = 16000.0
     private let target = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: MicTap.rate, channels: 1, interleaved: true)!
     private var converter: AVAudioConverter?
-    private var ring = [Int16](repeating: 0, count: Int(MicTap.rate) * 10)
+    private var ring = [Int16](repeating: 0, count: Int(MicTap.rate) * 30)
     private var writeIndex = 0
     private var filled = 0
 

@@ -290,6 +290,21 @@ def is_digest(name: str, address: str, subject: str) -> bool:
     return bool(from_assistant and about_todos)
 
 
+_SMALL = {"the", "and", "for", "with", "from", "about", "your", "you", "that", "this", "them", "their"}
+
+
+def same_todo(text: str, who: str, text2: str, who2: str) -> bool:
+    """The same thing to do, worded a little differently. Strict, because a match hides it:
+    the same person, the same dates and numbers, and nearly all the same words."""
+    if who.strip().lower() != who2.strip().lower():
+        return False
+    a, b = (set(re.findall(r"[a-z0-9']+", t.lower())) for t in (text, text2))
+    if {w for w in a if w[0].isdigit()} != {w for w in b if w[0].isdigit()}:
+        return False
+    a, b = ({w for w in s if len(w) > 2 and w not in _SMALL} for s in (a, b))
+    return bool(a and b) and len(a & b) / len(a | b) >= 0.7
+
+
 @dataclass
 class Todo:
     id: str
@@ -408,7 +423,8 @@ class DayWatcher:
         except (OSError, ValueError):
             self.cache = {}
         try:
-            self.done: dict[str, float] = json.loads(DONE_FILE.read_text())
+            # id -> when, or [when, text, who] so it stays done in Instinct's next list too
+            self.done: dict[str, float | list] = json.loads(DONE_FILE.read_text())
         except (OSError, ValueError):
             self.done = {}
 
@@ -459,14 +475,21 @@ class DayWatcher:
             if first and len(first) > 2 and first in covered:
                 continue   # Instinct already has this one
             todos.append(t)
-        return [t for t in todos if t.id not in self.done]
+        return [t for t in todos if not self._is_done(t)]
+
+    def _is_done(self, todo: Todo) -> bool:
+        """Ticked off, here or in an earlier list: Instinct sends a new one every few
+        hours, with the same things worded slightly differently."""
+        return todo.id in self.done or any(
+            same_todo(todo.text, todo.who, v[1], v[2]) for v in self.done.values() if isinstance(v, list))
 
     def mark_done(self, todo_id: str) -> bool:
-        if not any(t.id == todo_id for t in self.day.todos):
+        todo = next((t for t in self.day.todos if t.id == todo_id), None)
+        if todo is None:
             return False
-        self.done[todo_id] = time.time()
+        self.done[todo_id] = [time.time(), todo.text, todo.who]
         week_ago = time.time() - 7 * 86400
-        self.done = {k: v for k, v in self.done.items() if v > week_ago}
+        self.done = {k: v for k, v in self.done.items() if (v[0] if isinstance(v, list) else v) > week_ago}
         DONE_FILE.write_text(json.dumps(self.done))
         self.day.todos = [t for t in self.day.todos if t.id != todo_id]
         return True
