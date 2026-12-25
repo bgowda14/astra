@@ -27,8 +27,8 @@ log = logging.getLogger("astra.tv")
 
 UNREACHABLE = "I can't reach the TV right now."
 YOUTUBE_SEARCH = "https://www.googleapis.com/youtube/v3/search"
-APPS = ("youtube", "netflix", "prime-video", "spotify", "tizentube", "home")
-APP_NAMES = {"youtube": "YouTube", "netflix": "Netflix", "prime-video": "Prime Video",
+APPS = ("youtube", "youtube-app", "netflix", "prime-video", "spotify", "tizentube", "home")
+APP_NAMES = {"youtube": "YouTube", "youtube-app": "YouTube", "netflix": "Netflix", "prime-video": "Prime Video",
              "spotify": "Spotify", "tizentube": "TizenTube", "home": "the TV home screen"}
 # One press each. Power is left out on purpose: it toggles, so it goes through power().
 KEYS = ("up", "down", "left", "right", "ok", "back", "exit", "home", "smart_hub", "play", "pause", "stop",
@@ -278,11 +278,17 @@ class TV:
         app = {"prime": "prime-video", "tizen-tube": "tizentube", "tizenbrew": "tizentube"}.get(app, app)
         if app not in APPS:
             raise TVError("I can open YouTube, Netflix, Prime Video, Spotify, TizenTube or home on the TV.")
+        if app == "youtube" and await self._has_tizentube():
+            app = "tizentube"              # YouTube means TizenTube here, when the TV has it
         if app == "tizentube":
             await self._open_tizentube()   # the bridge's own "tizentube" opens TizenBrew instead
         else:
-            await self._call("POST", "/api/launch", {"app": app}, timeout=LAUNCH_S)
+            await self._call("POST", "/api/launch", {"app": app.removesuffix("-app")}, timeout=LAUNCH_S)
         return APP_NAMES[app]
+
+    async def _has_tizentube(self) -> bool:
+        return bool(youtube_cast.linked_screen()
+                    or (await self.app_state(youtube_cast.tizentube_id())).get("id"))
 
     async def _open_tizentube(self) -> None:
         app_id = youtube_cast.tizentube_id()
@@ -386,12 +392,12 @@ class TV:
         woke = await self.ensure_on()
         started = time.monotonic()
         try:
-            await self.open_app("youtube")
+            await self.open_app("youtube-app")   # TizenTube can't be given a video until it is linked
         except TVError:
             if not woke or time.monotonic() - started > 10:
                 raise
             await asyncio.sleep(3)   # just woken: its apps take a moment
-            await self.open_app("youtube")
+            await self.open_app("youtube-app")
         return {"linked": {}, "woke": woke}
 
     @staticmethod
@@ -431,7 +437,9 @@ TV_TOOL = {"type": "function", "function": {
         "steps": {"type": "integer", "description": "How many volume steps (1-20). Leave out for a normal change."},
         "level": {"type": "integer", "description": "Volume 0-100."},
         "keys": {"type": "array", "items": {"type": "string", "enum": list(KEYS)}, "maxItems": 10},
-        "app": {"type": "string", "enum": list(APPS)},
+        "app": {"type": "string", "enum": list(APPS),
+                "description": "youtube opens TizenTube, the ad-free YouTube they use. youtube-app is the "
+                               "original YouTube app: only if they ask for that one."},
         "query": {"type": "string", "description": "What to find on YouTube, e.g. 'Tum Hi Ho Arijit Singh'."},
         "music": {"type": "boolean", "description": "false if it isn't a song (a trailer, a recipe, a channel)."},
         "title": {"type": "string", "description": "Series or film name for play_show."},

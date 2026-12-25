@@ -528,7 +528,7 @@ body:JSON.stringify({code:code.value})});const a=await r.json();out.textContent=
 @app.get("/tv/link")
 async def tv_link_page() -> HTMLResponse:
     """Link TizenTube once, so songs can be played in it."""
-    state = ("✅ TizenTube is linked. Link again only if you reinstall it." if youtube_cast.linked_screen()
+    state = ("TizenTube is linked. If songs or light sync stop working in it, link it again." if youtube_cast.linked_screen()
              else "Not linked yet.")
     return HTMLResponse(TV_LINK_PAGE.replace("__STATE__", state), headers={"Cache-Control": "no-store"})
 
@@ -547,6 +547,9 @@ async def tv_link(request: Request) -> Response:
         await youtube_cast.pair(str(code or ""))
     except youtube_cast.CastError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    if light_sync is not None and light_sync.running:   # it was still listening to the old link
+        await light_sync.stop()
+        light_sync.start()
     return JSONResponse({"ok": True})
 
 
@@ -1218,9 +1221,16 @@ async def start_light_sync() -> str:
         return "There are no lights set up to sync."
     if not tv.address:
         return "I don't know the TV's address, so I can't sync the lights with it."
-    if not light_sync.start():
-        return "The lights are already following the TV."
-    return "Done. Your lights will follow the TV while YouTube is playing."
+    already = not light_sync.start()
+    found = await light_sync.sees()
+    if found == "video":
+        return "The lights are already following the TV." if already else "Done. Your lights are following the TV."
+    if found == "no tv" and tv.now and not tv.is_on(tv.now):
+        return "Light sync is on, but the TV is off. Your lights will follow once a YouTube video is playing."
+    if found == "no tv":
+        return ("Light sync is on, but TizenTube on the TV isn't connected to me, so I can't see the video. "
+                "Link it again on my TV link page: in TizenTube, open Settings, then Link with TV code.")
+    return "Light sync is on. Your lights will follow the TV once a YouTube video is playing."
 
 
 async def end_light_sync(restore: bool = False) -> bool:

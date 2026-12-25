@@ -1,4 +1,5 @@
 import asyncio
+import json
 import stat
 
 import pytest
@@ -148,11 +149,15 @@ def test_voice_start_and_stop_put_the_lamps_back(monkeypatch):
 
     class FakeSync:
         running = False
+        found = "video"
 
         def start(self):
             calls.append("start")
             self.running = True
             return True
+
+        async def sees(self):
+            return self.found
 
         async def stop(self):
             was, self.running = self.running, False
@@ -175,9 +180,43 @@ def test_voice_start_and_stop_put_the_lamps_back(monkeypatch):
     monkeypatch.setenv("ASTRA_TV_ADDRESS", "192.0.2.5")
 
     async def run():
-        assert "follow the TV" in await main.light_sync_fast("sync my lights with the TV")
+        assert "following the TV" in await main.light_sync_fast("sync my lights with the TV")
         assert "back to how they were" in await main.light_sync_fast("stop syncing my lights")
         assert "weren't syncing" in await main.light_sync_fast("stop syncing my lights")
         assert await main.light_sync_fast("lights on") is None
+        FakeSync.found = "no tv"        # never "Done" when it can't see the video
+        assert "Link it again" in await main.light_sync_fast("sync my lights with the TV")
     asyncio.run(run())
     assert calls[:3] == ["start", "stop", "resend"]
+
+
+def test_it_notices_when_the_tv_isnt_connected():
+    from astra_core.youtube_cast import tv_in_lounge
+
+    def status(*kinds):
+        devices = json.dumps([{"type": k, "name": "x", "capabilities": "{}"} for k in kinds])
+        return "123\n" + json.dumps([[2, ["loungeStatus", {"devices": devices, "queueId": "q"}]]])
+
+    assert tv_in_lounge(status("REMOTE_CONTROL")) is False             # only Astra is there: an old link
+    assert tv_in_lounge(status("REMOTE_CONTROL", "LOUNGE_SCREEN")) is True
+    assert tv_in_lounge(status("LOUNGE_SCREEN") + status("REMOTE_CONTROL")) is False   # the newest counts
+    assert tv_in_lounge(status("LOUNGE_SCREEN")[:60]) is None and tv_in_lounge("") is None
+
+    async def look(*events):
+        async def watch(address, heard):
+            for e in events:
+                heard(e)
+            await asyncio.Event().wait()
+        lights = L.Lights.__new__(L.Lights)
+        lights.bulbs = {}
+        sync = T.TVLightSync(lights, "tv", watch=watch)
+        sync._show = lambda: asyncio.sleep(60)
+        sync.start()
+        found, said = await sync.sees(0.3), sync.summary()
+        await sync.stop()
+        return found, said
+
+    found, said = asyncio.run(look({"tv": False}))
+    assert found == "no tv" and "isn't connected" in said
+    assert asyncio.run(look({"tv": True}))[0] == "no video"
+    assert asyncio.run(look({"tv": True}, {"videoId": "v", "state": "1", "currentTime": "3"}))[0] == "video"

@@ -98,6 +98,7 @@ class _Remote:
 
     def __init__(self, http: httpx.AsyncClient, session: dict) -> None:
         self.http, self.session, self.rid, self.sent = http, session, 1, 0
+        self.greeting = ""   # what the lounge said on joining: who else is there
 
     @classmethod
     async def join(cls, http: httpx.AsyncClient, address: str, screen_id: str = "") -> _Remote | None:
@@ -119,8 +120,10 @@ class _Remote:
         sid, gsid = re.search(r'\["c","([^"]+)"', r.text), re.search(r'\["S","([^"]+)"', r.text)
         if not sid or not gsid:
             return None
-        return cls(http, {**who, "CVER": "1", "VER": "8", "SID": sid[1], "gsessionid": gsid[1],
-                          "loungeIdToken": token})
+        remote = cls(http, {**who, "CVER": "1", "VER": "8", "SID": sid[1], "gsessionid": gsid[1],
+                            "loungeIdToken": token})
+        remote.greeting = r.text
+        return remote
 
     async def send(self, command: str, **values: str) -> None:
         self.rid += 1
@@ -192,6 +195,19 @@ _EVENT_ID = re.compile(r'\[(\d+),\[')
 ASK_EVERY_S = 15.0   # ask where the video is this often, to correct drift
 
 
+def tv_in_lounge(heard: str) -> bool | None:
+    """Whether the TV itself is connected, from the newest list of who is there; None if
+    there is no (whole) list. An old link still works for Astra, only the TV is missing."""
+    start = heard.rfind('"loungeStatus"')
+    if start < 0 or (start := heard.find("{", start)) < 0:
+        return None
+    try:
+        devices = json.loads(json.JSONDecoder().raw_decode(heard, start)[0]["devices"])
+        return any(d.get("type") == "LOUNGE_SCREEN" for d in devices)
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
+
+
 def events(heard: str) -> list[tuple[int, dict]]:
     """(event number, body) for each playback message in what the lounge sent."""
     found = []
@@ -206,7 +222,8 @@ def events(heard: str) -> list[tuple[int, dict]]:
 async def follow(address: str, on_event, screen_id: str = "",
                  transport: httpx.AsyncBaseTransport | None = None) -> None:
     """Stays connected to the TV's YouTube (the linked TizenTube when there is one)
-    and passes every playback message (video, position, state) to `on_event`.
+    and passes every playback message (video, position, state) to `on_event`, and
+    {"tv": True or False} for whether the TV itself is there.
     Runs until cancelled; reconnects by itself."""
     async with httpx.AsyncClient(timeout=httpx.Timeout(10, read=60, connect=4), transport=transport,
                                  trust_env=False) as http:
@@ -218,6 +235,8 @@ async def follow(address: str, on_event, screen_id: str = "",
                 if not remote:
                     await asyncio.sleep(5)     # YouTube isn't open yet
                     continue
+                if (there := tv_in_lounge(remote.greeting)) is not None:
+                    on_event({"tv": there})
 
                 async def ask() -> None:
                     while True:
@@ -237,8 +256,11 @@ async def follow(address: str, on_event, screen_id: str = "",
                                 if number not in handled:
                                     handled.add(number)
                                     on_event(body)
+                            if (now_there := tv_in_lounge(heard)) not in (None, there):
+                                there = now_there
+                                on_event({"tv": there})
                             last = max([last, *(int(i) for i in _EVENT_ID.findall(heard))])
-                            heard = heard[-4096:]
+                            heard = heard[-20000:]
                 if asking.done() and asking.exception():
                     raise asking.exception()
             except asyncio.CancelledError:

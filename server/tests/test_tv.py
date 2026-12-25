@@ -572,6 +572,16 @@ async def test_open_tizentube_uses_its_own_id(tv, bridge, monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_youtube_means_tizentube_when_the_tv_has_it(tv, bridge, monkeypatch, tmp_path):
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.delenv("ASTRA_TIZENTUBE_ID", raising=False)
+    link(tmp_path)
+    assert await tv.open_app("YouTube") == "TizenTube"
+    assert await tv.open_app("youtube app") == "YouTube"
+    assert bridge.posts("/api/launch") == [{"app": TIZENTUBE}, {"app": "youtube"}]
+
+
+@pytest.mark.asyncio
 async def test_cast_and_skip_use_the_linked_screen():
     lounge, asked = FakeLounge(), []
 

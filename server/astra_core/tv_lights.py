@@ -192,6 +192,7 @@ class Playback:
     video_id: str = ""
     seconds: float = 0.0
     state: str = ""
+    tv: bool | None = None        # is the TV's YouTube connected to Astra (None: not known yet)
     at: float = field(default_factory=time.monotonic)
 
     def position(self, now: float | None = None) -> float:
@@ -201,6 +202,9 @@ class Playback:
     def update(self, event: dict, now: float | None = None) -> None:
         """A nowPlaying or onStateChange message from the lounge link."""
         now = time.monotonic() if now is None else now
+        if "tv" in event:
+            self.tv = event["tv"]
+            return
         if "videoId" in event:
             self.video_id = str(event.get("videoId") or "")
         if event.get("state") is not None:
@@ -284,8 +288,22 @@ class TVLightSync:
     def summary(self) -> str:
         if not self.running:
             return "TV light sync: off."
-        what = "following the video" if self.playback.state == PLAYING else "waiting for a YouTube video"
+        if self.playback.state == PLAYING:
+            what = "following the video"
+        elif self.playback.tv is False:
+            what = "but the TV's YouTube isn't connected to you, so there is no video to follow"
+        else:
+            what = "waiting for a YouTube video"
         return f"TV light sync: on, {what}."
+
+    async def sees(self, wait: float = 5.0) -> str:
+        """What it found just after starting: "video", "no tv" or "no video"."""
+        until = time.monotonic() + wait
+        while time.monotonic() < until:
+            if self.playback.video_id:
+                return "video"
+            await asyncio.sleep(0.1)
+        return "no tv" if self.playback.tv is False else "no video"
 
     def start(self) -> bool:
         """False if it was already on."""
