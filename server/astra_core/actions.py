@@ -62,6 +62,15 @@ CANCEL_TIMER_TOOL = _fn(
     "cancel_timer", "Stop a running timer. With no label, stops the only/next one.",
     {"label": {"type": "string", "description": "Which timer, if there are several."}}, [])
 
+RANDOM_TOOL = _fn(
+    "coin_or_dice",
+    ("Flip a fair coin or roll fair dice. Use it EVERY time a coin flip or dice roll is wanted, including "
+     "'again' or 'best of three' (call it once per flip). Never make up a result yourself."),
+    {"what": {"type": "string", "enum": ["coin", "dice"]},
+     "count": {"type": "integer", "minimum": 1, "maximum": 10, "description": "How many dice (default 1)."},
+     "sides": {"type": "integer", "minimum": 2, "maximum": 1000, "description": "Sides per die (default 6)."}},
+    ["what"])
+
 ADD_EVENT_TOOL = _fn(
     "add_calendar_event",
     (f"Add an event to {config.OWNER_NAME}'s Apple Calendar. Call this as soon as they ask: you don't need to confirm "

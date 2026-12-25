@@ -213,6 +213,7 @@ async def lifespan(_: FastAPI):
         agent.tools["add_reminder"] = (actions.ADD_REMINDER_TOOL, tool_add_reminder)
         agent.tools["list_reminders"] = (actions.LIST_REMINDERS_TOOL, tool_list_reminders)
         agent.tools["cancel_reminder"] = (actions.CANCEL_REMINDER_TOOL, tool_cancel_reminder)
+        agent.tools["coin_or_dice"] = (actions.RANDOM_TOOL, tool_coin_or_dice)
         agent.tools["set_timer"] = (actions.SET_TIMER_TOOL, tool_set_timer)
         agent.tools["list_timers"] = (actions.LIST_TIMERS_TOOL, tool_list_timers)
         agent.tools["cancel_timer"] = (actions.CANCEL_TIMER_TOOL, tool_cancel_timer)
@@ -956,9 +957,12 @@ async def answer(session: Session, msg: dict) -> None:
 
     # Short TV commands first (instant, no AI), then memory commands (remember,
     # forget, notes, reminders).
-    reply = (await light_sync_fast(text) or await tv_fast(text)
+    chance = commands.chance_command(text)
+    reply = (chance or await light_sync_fast(text) or await tv_fast(text)
              or await commands.handle(text, title, session, brain, agent))
     if reply:
+        if chance:
+            session.conversation.add(text, reply)   # so "again" makes sense to the brain
         safety.record(title, "instant_command", {"said": text}, reply)
         spoken = with_title(reply, title) if use_title else reply
         session.last_reply_at = time.time()
@@ -1216,6 +1220,15 @@ async def light_sync_fast(text: str) -> str | None:
         return await start_light_sync()
     return "Stopped. Your lights are back to how they were." if await end_light_sync(restore=True) \
         else "The lights weren't syncing with the TV."
+
+
+async def tool_coin_or_dice(args: dict) -> dict:
+    if args.get("what") == "coin":
+        return {"ok": True, "result": commands.flip_coin()}
+    result = commands.roll_dice(int(args.get("count") or 1), int(args.get("sides") or 6))
+    if not result:
+        return {"ok": False, "error": "Up to 10 dice, with 2 to 1000 sides."}
+    return {"ok": True, "result": result}
 
 
 async def tool_tv_light_sync(args: dict) -> dict:

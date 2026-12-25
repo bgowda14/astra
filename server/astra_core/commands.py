@@ -12,6 +12,7 @@ Each returns what Astra should say, or None if the words aren't a command.
 
 import asyncio
 import re
+import secrets
 from datetime import datetime, timedelta
 
 from . import config, extract, knowledge
@@ -114,6 +115,42 @@ def bare_tv_command(text: str, now: dict | None, phone_playing: bool) -> tuple[s
     state = (now.get("playing") or {}).get("state")
     wanted = ("paused",) if found == ("key", "play") else ("playing", "buffering")
     return (*found, None) if state in wanted else None
+
+
+_COUNTS = {"a": 1, "an": 1, "the": 1, "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6}
+_COIN = re.compile(r"(?:(?:flip|toss) (?:a |the )?coin|(?:do |give me )?(?:a )?coin (?:flip|toss)|heads or tails)"
+                   r"(?: again)?")
+_DICE = re.compile(rf"(?:roll|role|throw) (?:(?P<count>{'|'.join(_COUNTS)}|\d{{1,2}}) )?"
+                   r"(?:(?:(?P<sides>\d{1,4}|six|twenty)[ -]?sided )?(?:die|dice)|d(?P<d>\d{1,4}))(?: again)?")
+MAX_DICE, MAX_SIDES = 10, 1000
+
+
+def flip_coin() -> str:
+    return secrets.choice(("Heads.", "Tails."))
+
+
+def roll_dice(count: int = 1, sides: int = 6) -> str | None:
+    """None if that's more dice or sides than Astra will say out loud."""
+    if not (1 <= count <= MAX_DICE and 2 <= sides <= MAX_SIDES):
+        return None
+    rolls = [secrets.randbelow(sides) + 1 for _ in range(count)]
+    if count == 1:
+        return f"You rolled {rolls[0]}."
+    listed = ", ".join(map(str, rolls[:-1]))
+    return f"You rolled {listed} and {rolls[-1]}, {sum(rolls)} in total."
+
+
+def chance_command(text: str) -> str | None:
+    """"Flip a coin" or "roll a die": decided here, so the AI never picks the result."""
+    said = _plain(text)
+    if _COIN.fullmatch(said):
+        return flip_coin()
+    m = _DICE.fullmatch(said)
+    if not m:
+        return None
+    count, sides = m.group("count") or "one", m.group("sides") or m.group("d") or "6"
+    return roll_dice(_COUNTS[count] if count in _COUNTS else int(count),
+                     {"six": 6, "twenty": 20}.get(sides) or int(sides))
 
 
 def asks_about_memory(text: str) -> bool:
