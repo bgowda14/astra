@@ -12,7 +12,7 @@ from collections.abc import AsyncIterator
 from datetime import datetime
 from pathlib import Path
 
-from . import config, knowledge
+from . import config, knowledge, voiceauth
 
 log = logging.getLogger("astra.agent")
 
@@ -33,8 +33,9 @@ ADDRESS_UNKNOWN = (
     "You don't recognise this voice: it may be a guest, or the voice wasn't clear enough. "
     'Be friendly and helpful. Don\'t share personal '
     "information about the household, and decline anything sensitive (email, messages, the "
-    "camera, personal memories). If they want something personal, say you're not sure who's speaking and ask "
-    "\"What's your passphrase?\" (just that; never repeat a passphrase back or ask them to spell it).")
+    "camera, personal memories). If they want something personal, say you're not sure who's speaking and ")
+ASK_PASSPHRASE = ("ask \"What's your passphrase?\" (just that; never repeat a passphrase back or ask them to spell it).")
+ASK_AGAIN = "ask them to say it again, a little closer to the phone. Never ask for a passphrase: none is set."
 
 # Spoken when something goes wrong, keyed by error code.
 SPOKEN_ERRORS = {
@@ -85,7 +86,7 @@ def system_prompt(now: datetime | None = None, title: str | None = "sir",
     now = (now or datetime.now()).astimezone()
     stamp = now.strftime("%A, %B %d, %Y, %I:%M %p").replace(" 0", " ")
     if not title:
-        address = ADDRESS_UNKNOWN
+        address = ADDRESS_UNKNOWN + (ASK_PASSPHRASE if voiceauth.is_set() else ASK_AGAIN)
     else:
         if config.USE_TITLES:
             address = (ADDRESS_KNOWN if use_title else ADDRESS_KNOWN_LATER).format(title=title)

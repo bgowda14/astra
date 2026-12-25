@@ -138,7 +138,7 @@ def test_reminder_with_and_without_a_time(monkeypatch, tmp_path):
 
 def test_strangers_cant_set_reminders(monkeypatch, tmp_path):
     replies = run_utterances(monkeypatch, tmp_path, [("Remind me to unlock the door at 3", "guest")])
-    assert "passphrase" in replies[0]
+    assert "say it again" in replies[0]
 
 
 def test_recalled_memories_reach_the_brain(monkeypatch, tmp_path):

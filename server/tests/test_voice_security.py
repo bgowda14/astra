@@ -166,3 +166,21 @@ def test_a_wrong_key_or_a_strange_device_gets_no_owner_trust(home, monkeypatch):
     with home.websocket_connect("/ws") as ws:
         ws.send_json({"type": "hello", "client": "astra-mac", "owner_key": main.mcp_server.token()})
         assert ws.receive_json()["owner_device"] is False
+
+
+def test_with_no_passphrase_set_astra_asks_you_to_say_it_again(home, tmp_path):
+    """Asking for one that doesn't exist left the owner stuck, and three tries locked the phone."""
+    (tmp_path / "passphrases.json").unlink()
+    with home.websocket_connect("/ws") as ws:
+        for _ in range(4):
+            reply = talk(ws, "remember that my car is a blue civic", "sir-voice@0.6")["text"]
+            assert "say it again" in reply and "passphrase" not in reply      # still not trusted
+        assert talk(ws, "remember that my car is a blue civic", "sir-voice")["text"].startswith("Noted")
+        assert "No passphrase" in talk(ws, "my passphrase is purple kite four", "guest")["text"]
+    main.current_speaker.set(None)
+    main.passphrase_wanted.set(False)
+    assert "passphrase" not in main.needs_passphrase("do that")["error"] and not main.passphrase_wanted.get()
+    from astra_core import agent
+    assert "What's your passphrase" not in agent.system_prompt(title=None)
+    voiceauth.set_phrase("sir", "mango river seven blue")
+    assert "What's your passphrase" in agent.system_prompt(title=None)

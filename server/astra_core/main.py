@@ -135,7 +135,12 @@ def _log_tool(name: str, args: dict, result: dict) -> None:
     safety.record(current_speaker.get(), name, args, "done" if ok else f"failed: {result.get('error', '')}")
 
 
+SAY_AGAIN = "I couldn't tell that was you. Could you say it again, a little closer to the phone?"
+
+
 def needs_passphrase(what: str) -> dict:
+    if not voiceauth.is_set():   # nobody has one, so asking for it could never work
+        return {"ok": False, "error": f"I'm not sure who's speaking, so I can't {what} yet. Say: \"{SAY_AGAIN}\""}
     passphrase_wanted.set(True)
     return {"ok": False, "need_passphrase": True,
             "error": f"I'm not sure who's speaking, so I can't {what} yet. Ask them: \"What's your passphrase?\""}
@@ -651,6 +656,8 @@ class Session:
         """Remembers what was asked and returns the question (commands.py uses it too)."""
         if self.locked():
             return "Personal things are locked on this phone for a few minutes after wrong passphrases."
+        if not voiceauth.is_set():
+            return SAY_AGAIN
         self.passphrase_for = (request, time.time())
         return "I'm not sure who's speaking. What's your passphrase?"
 
@@ -928,6 +935,9 @@ async def answer(session: Session, msg: dict) -> None:
     if waiting and _NEVER_MIND.match(text):
         session.passphrase_for = None
         await say(session, rid, "Okay.", None)
+        return
+    if not waiting and voiceauth.said_outright(text) and not voiceauth.is_set():
+        await say(session, rid, "No passphrase has been set up, so I don't need one.", None)
         return
     if waiting or voiceauth.said_outright(text):
         request = await check_passphrase(session, rid, text)
