@@ -1,0 +1,8 @@
+[Unit]
+Description=Start the Astra builder when something is waiting
+
+[Path]
+PathExists=%h/astra-data/builds/wake
+
+[Install]
+WantedBy=default.target

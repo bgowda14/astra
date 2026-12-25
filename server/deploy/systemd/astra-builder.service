@@ -1,0 +1,13 @@
+[Unit]
+Description=Astra builder (builds what the owner asked for)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/astra/server
+ExecStart=%h/.local/bin/uv run --no-dev --no-sync python -m astra_core.builder
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+TimeoutStartSec=3h
+Nice=15
+IOSchedulingClass=idle
+MemoryMax=3G

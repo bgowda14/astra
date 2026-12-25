@@ -11,7 +11,8 @@ capabilities.md (and earlier answers) that match the question. Anything it
 doesn't cover goes to Claude with ask(): every night the Mac has Claude Code
 answer the open questions from the code (brain_sync.py), through the
 open_questions / answer_question tools on /mcp. Feature requests are only
-listed for the owner's next Claude Code session; nothing is built unattended.
+listed for the owner's next Claude Code session. What the owner wants built
+right away goes to the laptop instead (builds.py).
 """
 
 from __future__ import annotations

@@ -33,7 +33,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import actions, commands, config, extract, knowledge, mcp_server, safety, selfknow, share, songs, storage, vault, voiceauth
+from . import actions, builds, commands, config, extract, knowledge, mcp_server, safety, selfknow, share, songs, storage, vault, voiceauth
 from .safety import gate
 from .agent import Agent, AgentError, Conversation
 from .lights import Lights
@@ -221,6 +221,7 @@ async def lifespan(_: FastAPI):
         agent.tools["search_memory"] = (actions.SEARCH_MEMORY_TOOL, tool_search_memory)
         agent.tools["about_yourself"] = (actions.ABOUT_YOURSELF_TOOL, tool_about_yourself)
         agent.tools["ask_claude"] = (actions.ASK_CLAUDE_TOOL, tool_ask_claude)
+        agent.tools["ask_linux"] = (actions.ASK_LINUX_TOOL, tool_ask_linux)
         agent.tools["action_log"] = (actions.ACTION_LOG_TOOL, tool_action_log)
     if day_watcher is None:
         day_watcher = day_mod.DayWatcher(on_change=day_changed)
@@ -236,6 +237,7 @@ async def lifespan(_: FastAPI):
     loop.run_in_executor(None, warm_memory)
     clock = asyncio.create_task(reminder_clock())
     ticking = asyncio.create_task(timer_clock())
+    building = asyncio.create_task(builds_watch())
     watcher = asyncio.create_task(lights_watch())
     watching = asyncio.create_task(camera.run())
     guarding = asyncio.create_task(camera.keep_private())
@@ -256,6 +258,7 @@ async def lifespan(_: FastAPI):
     forecasting.cancel()
     clock.cancel()
     ticking.cancel()
+    building.cancel()
     watcher.cancel()
     watching.cancel()
     guarding.cancel()
@@ -1523,6 +1526,69 @@ async def tool_ask_claude(args: dict) -> dict:
     when = ("Claude answers questions overnight, and I'll know it next time you ask" if item["kind"] == "question"
             else "Claude will build it the next time the owner works on Astra in Claude Code")
     return {"ok": True, "passed_on": item["text"], "what_happens": when}
+
+
+async def tool_ask_linux(args: dict) -> dict:
+    """The owner's builds on the laptop: ask, check, answer, install (after a yes) or cancel."""
+    if refusal := _owner_only():
+        return refusal
+    action, text = str(args.get("action") or "status"), str(args.get("text") or "").strip()
+    if action == "build":
+        try:
+            item = await asyncio.to_thread(builds.request, text, current_speaker.get())
+        except ValueError as e:
+            return {"ok": False, "error": str(e)}
+        return {"ok": True, "number": item["id"], "asked_for": item["text"],
+                "what_happens": "The laptop is starting on it. It usually takes 10 to 40 minutes. You'll say when it's "
+                                "ready, and nothing is installed until they say yes."}
+    if action == "status":
+        items = [i for i in await asyncio.to_thread(builds.every) if i["status"] != "cancelled"][-4:]
+        return {"ok": True, "builds": [builds.describe(i) for i in items] or ["No builds yet."]}
+    states = {"answer": ("question",), "install": ("ready",),
+              "cancel": ("queued", "building", "question", "ready", "review")}.get(action)
+    if states is None:
+        return {"ok": False, "error": "I can build, check, answer, install or cancel."}
+    item = await asyncio.to_thread(builds.pick, args.get("number"), states)
+    if item is None:
+        return {"ok": False, "error": f"There's no such build to {action}.",
+                "builds": [builds.describe(i) for i in await asyncio.to_thread(builds.every)][-3:]}
+    if action == "answer":
+        if not text:
+            return {"ok": False, "error": f"The question is: {item['question']}"}
+        await asyncio.to_thread(builds.answer, item["id"], text)
+        return {"ok": True, "number": item["id"], "what_happens": "The laptop carries on with that answer."}
+    if action == "cancel":
+        await asyncio.to_thread(builds.cancel, item["id"])
+        return {"ok": True, "cancelled": item["text"]}
+
+    async def go() -> str:
+        if not await asyncio.to_thread(builds.approve, item["id"], item["commit"]):
+            return "That build has changed since, so I haven't installed it."
+        return "Okay, installing it. I'll be gone for a few seconds, then I'll tell you how it went."
+    return ask_first("install_build", {"number": item["id"], "what": item["text"]},
+                     f"Install build {item['id']}, {item['text'].rstrip('.')}? I'll restart for a few seconds. "
+                     "Yes or no?", go)
+
+
+async def builds_watch() -> None:
+    """Says so when a build is ready, has a question, failed or was installed."""
+    if any(i["status"] in builds.ACTIVE and i["status"] not in ("question", "ready") for i in builds.every()):
+        builds.wake()   # the laptop was restarted in the middle
+    while True:
+        await asyncio.sleep(5)
+        try:
+            await tell_build_news()
+        except Exception:
+            log.exception("builds watch")
+
+
+async def tell_build_news() -> None:
+    for item in await asyncio.to_thread(builds.every):
+        if item["told"] == item["status"] or not (text := builds.news(item)):
+            continue
+        if not hub.sessions or not await announce(text):
+            return   # nobody is listening: try again later
+        await asyncio.to_thread(builds.update, item["id"], (item["status"],), told=item["status"])
 
 
 async def announce(text: str) -> int:

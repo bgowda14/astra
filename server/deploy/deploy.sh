@@ -13,10 +13,10 @@ ssh "$HOST" 'set -e
   [ -f .env ] || cp .env.example .env
   ~/.local/bin/uv sync --no-dev -q
   mkdir -p ~/.config/systemd/user
-  cp deploy/systemd/*.service deploy/systemd/*.timer ~/.config/systemd/user/
+  cp deploy/systemd/*.service deploy/systemd/*.timer deploy/systemd/*.path ~/.config/systemd/user/
   systemctl --user daemon-reload
   systemctl --user enable -q astra-core
   systemctl --user restart astra-core
   sleep 2
-  systemctl --user enable -q --now astra-backup.timer astra-watchdog.timer
+  systemctl --user enable -q --now astra-backup.timer astra-watchdog.timer astra-builder.path
   curl -fsS localhost:8000/health && echo'

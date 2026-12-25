@@ -121,6 +121,17 @@ ASK_CLAUDE_TOOL = _fn(
     {"text": {"type": "string", "description": "The question or the feature, in one clear sentence."},
      "kind": {"type": "string", "enum": ["question", "feature"]}}, ["text", "kind"])
 
+ASK_LINUX_TOOL = _fn(
+    "ask_linux",
+    ("The Linux laptop builds new features for you by itself, with Claude Code. Use it when the owner says 'ask "
+     "Linux to make/build…' or 'build this now' (without Linux or now, a wish goes to ask_claude). action 'build': "
+     "text is what to build, in one full sentence with every detail they gave. 'status': how the builds are going. "
+     "'answer': text is their answer to a build's question. 'install': put a finished build live (you'll ask them "
+     "yes or no). 'cancel': stop or drop one. number: the build's number if they said one, else 0 for the latest."),
+    {"action": {"type": "string", "enum": ["build", "status", "answer", "install", "cancel"]},
+     "text": {"type": "string", "description": "What to build, or their answer; otherwise empty."},
+     "number": {"type": "integer", "description": "The build's number, or 0."}}, ["action", "text", "number"])
+
 MEMORY_RESULTS = 8          # search hits: enough to answer, small enough to stay quick
 VAULT_RESULTS = 4           # project notes, ideas, Claude Code logs from the vault
 MEMORY_DAY_RESULTS = 20     # "what did we talk about yesterday?": the latest of that span
