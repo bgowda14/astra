@@ -22,6 +22,13 @@ def no_live_weather(monkeypatch):
     monkeypatch.setattr(config, "WEATHER_ENABLED", False)
 
 
+@pytest.fixture(autouse=True)
+def data_in_tmp(tmp_path, monkeypatch):
+    """Tests never read the real data folder. On the laptop it holds the TV's
+    linked screen, which made ten TV tests fail there but pass anywhere else."""
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path / "astra-data")
+
+
 def next_of(ws, kind):
     """The next message of this kind. The server's background jobs (camera,
     weather) can broadcast at any moment, so tests mustn't expect an order."""
