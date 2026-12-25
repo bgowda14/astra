@@ -87,4 +87,4 @@ def test_light_names_come_first_for_the_phone(monkeypatch, tmp_path):
     lights = L.Lights(store=tmp_path / "lights.json")
     lights.bulbs = {"aa": L.Bulb("aa", "Fado"), "bb": L.Bulb("bb", "Bulb 2")}
     monkeypatch.setattr(main, "lights", lights)
-    assert main.home_words()[0] == "Fado" and "Bulb 2" not in main.home_words() and "Linux" in main.home_words()
+    assert main.home_words()[:2] == ["Fado", "Bulb 2"] and "Linux" in main.home_words()

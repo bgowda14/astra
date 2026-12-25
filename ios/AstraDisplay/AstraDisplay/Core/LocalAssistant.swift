@@ -104,12 +104,23 @@ final class LocalAssistant {
         return .unknown
     }
 
-    private func lightsCommand(_ text: String, _ words: Set<String>) -> String? {
-        // One light by name ("turn on Fado", "the lamp", "only that one"): the server
-        // knows which bulb that is. What's below changes every light.
-        let named = lights.bulbs.contains { text.contains($0.name.lowercased()) }
-        if named || !words.isDisjoint(with: ["lamp", "bulb", "one", "other", "only", "just", "except"]) { return nil }
+    /// Words a command for every light is made of. Anything else ("Fado", "one",
+    /// "except", "bedroom") may mean a single bulb, which only the server can pick out.
+    private static let allLightsWords: Set<String> = [
+        "hey", "ok", "okay", "astra", "please", "can", "could", "would", "you", "now", "back",
+        "turn", "switch", "put", "set", "make", "change", "go", "to", "a", "bit", "little", "more",
+        "the", "my", "our", "all", "both", "of", "them", "they", "those", "it",
+        "lights", "lamps", "bulbs", "lighting", "brightness", "mode", "mood", "scene",
+        "on", "off", "up", "down", "dim", "dimmer", "bright", "brighter", "full",
+        "red", "orange", "yellow", "green", "blue", "purple", "pink", "white",
+        "cozy", "movie", "focus", "daylight",
+    ]
 
+    private func lightsCommand(_ text: String, _ words: Set<String>) -> String? {
+        // The phone only switches every light at once, so a command that might
+        // be about one bulb ("bulb 1", "the lamp", "Fado light") goes to the server.
+        guard words.isSubset(of: Self.allLightsWords), !text.contains(where: \.isNumber),
+              !lights.bulbs.contains(where: { text.contains($0.name.lowercased()) }) else { return nil }
         let namesLights = !words.isDisjoint(with: ["light", "lights", "lamp", "lamps", "bulb", "bulbs", "lighting"])
         // "Movie mode" or "cozy lights" — but not "help me focus".
         // "Movie mode", "cozy lights", or just "back to cozy" right after a

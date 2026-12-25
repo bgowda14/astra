@@ -27,6 +27,22 @@ log = logging.getLogger("astra.lights")
 WHITE_BELOW_SATURATION = 0.15
 
 
+# How the recognizer writes a number after "bulb": "bulb one", "bulb to", "lamp for".
+_NUMBERS = {"one": "1", "won": "1", "two": "2", "to": "2", "too": "2", "three": "3", "four": "4", "for": "4"}
+
+
+def _spoken(name: str, short: bool = False) -> str:
+    """A bulb's name, or what was said, in one comparable form. With short, also
+    without "the" in front and "light", "lamp" or "bulb" after."""
+    said = " ".join(re.sub(r"[^a-z0-9 ]+", " ", name.lower()).split())
+    said = re.sub(r"\b(bulb|lamp|light) (?:number )?(\w+)",
+                  lambda m: f"{m[1]} {_NUMBERS.get(m[2], m[2])}", said)
+    if short:
+        said = re.sub(r"^(?:(?:the|my) )+", "", said)
+        said = re.sub(r"(?<=\w) (?:light|lamp|bulb)$", "", said)
+    return said.replace(" ", "")
+
+
 @dataclass
 class Bulb:
     mac: str
@@ -89,17 +105,20 @@ class Lights:
         self.store.write_text(json.dumps(data, indent=2))
 
     def find(self, name: str) -> str | None:
-        """The MAC of the bulb a spoken name means: exact first, then a close match
-        ("fado" heard as "fato"), as long as only one bulb fits."""
+        """The MAC of the bulb a spoken name means: exact first ("bulb one" is
+        "Bulb 1", "the Fado light" is "Fado"), then a close match ("fado" heard
+        as "fato"), as long as only one bulb fits."""
         import difflib
-        said = " ".join(name.lower().split())
-        by_name = {" ".join(b.name.lower().split()): mac for mac, b in self.bulbs.items()}
-        if said in by_name:
-            return by_name[said]
+        for short in (False, True):
+            said = _spoken(name, short)
+            keys = [(_spoken(b.name, short), mac) for mac, b in self.bulbs.items()]
+            exact = [mac for key, mac in keys if key == said]
+            if exact:
+                return exact[0] if len(exact) == 1 else None
         if any(c.isdigit() for c in said):   # "Bulb 1" must never turn into "Bulb 2"
             return None
-        close = difflib.get_close_matches(said, list(by_name), n=2, cutoff=0.75)
-        return by_name[close[0]] if len(close) == 1 else None
+        close = [mac for key, mac in keys if difflib.SequenceMatcher(None, said, key).ratio() >= 0.75]
+        return close[0] if len(close) == 1 else None
 
     def rename(self, mac: str, new_name: str) -> str:
         """Gives a bulb a new name (kept in lights.json). Returns the name it had."""
