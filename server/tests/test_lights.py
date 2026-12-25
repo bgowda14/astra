@@ -207,3 +207,37 @@ async def test_turn_on_fado_changes_only_fado(monkeypatch, lights):
     assert {s[0] for s in FakeWiz.sent} == {"10.0.0.11"} and len(FakeWiz.sent) == 7   # 3 x (off, on) + put back
     main.current_speaker.set(None)
     assert not (await main.tool_rename_light({"bulb": "Fado", "new_name": "Hall"}))["ok"]
+
+
+def test_spoken_forms_of_a_bulbs_name(lights):
+    for said in ("bulb one", "Bulb 1.", "bulb number one", "bulb1", "the bulb 1 light"):
+        assert lights.find(said) == "aa", said
+    assert lights.find("bulb to") == lights.find("bulb two") == "bb"
+    assert lights.find("bulb three") is None and lights.find("bulb") is None
+    lights.rename("aa", "Fado")
+    lights.rename("bb", "Reading Light")
+    assert lights.find("the Fado light") == lights.find("fado lamp") == "aa"
+    assert lights.find("reading lamp") == "bb"
+    assert lights.find("bulb one") is None
+
+
+def test_one_bulb_request_touches_and_reports_only_that_bulb(monkeypatch, lights):
+    async def nothing(*a, **k):
+        return 0
+
+    monkeypatch.setattr(main, "lights", lights)
+    monkeypatch.setattr(main, "light_sync", None)
+    monkeypatch.setattr(main.hub, "broadcast", nothing)
+    lights.bulbs["aa"].ip = None                                    # the other one is unplugged
+    out = asyncio.run(main.tool_set_lights({"bulbs": "bulb two", "on": True}))
+    assert out["ok"] and [s[0] for s in FakeWiz.sent] == ["10.0.0.11"]
+
+
+def test_phone_is_told_bulb_names_before_songs(monkeypatch, lights):
+    monkeypatch.setattr(main, "lights", lights)
+    assert main.light_names() == ["Bulb 1", "Bulb 2"]
+    monkeypatch.setattr(main, "voice", FakeVoice())
+    monkeypatch.setattr(main, "speakers", FakeSpeakers())
+    with TestClient(main.app).websocket_connect("/ws") as ws:
+        ws.send_json({"type": "hello", "client": "phone"})
+        assert next_of(ws, "welcome")["words"][:2] == ["Bulb 1", "Bulb 2"]

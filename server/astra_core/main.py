@@ -1170,7 +1170,7 @@ async def tool_set_lights(args: dict) -> dict:
     await end_light_sync()
     state = await lights.apply(macs, on=on, hue=hue, saturation=sat, brightness=bright)
     await hub.broadcast({"type": "lights_state", "bulbs": state})
-    ok = all(b["reachable"] for b in state)
+    ok = all(b["reachable"] for b in state if macs is None or b["mac"] in macs)
     return {"ok": ok,
             "result": "Done, the change was applied just now." if ok else "Some bulbs didn't respond.",
             "before": before, "now": lights_summary()}
@@ -1233,10 +1233,10 @@ def home_summary() -> str:
 
 
 def light_names() -> list[str]:
-    """Names you gave your bulbs, for the phone's recognizer ("Fado" isn't an everyday word)."""
+    """The bulbs' names, for the phone's recognizer ("Fado" isn't an everyday word)."""
     if lights is None:
         return []
-    return [b.name for b in lights.bulbs.values() if not re.fullmatch(r"Bulb \d+", b.name)]
+    return [b.name for b in lights.bulbs.values()]
 
 
 def lights_summary() -> str:
@@ -1962,8 +1962,9 @@ async def handle(session: Session, msg: dict) -> None:
             "speakers": speakers.enrolled,
             "message": "Astra's brain is online.",
             "owner_device": session.owner_device,
-            # Names the phone's speech recognizer should expect (Tamil and Kannada songs).
-            "words": [*songs.phrases(), *light_names()],
+            # Names the phone's speech recognizer should expect (bulbs, Tamil and Kannada songs).
+            # Bulbs first: Ask Astra only takes the first hundred.
+            "words": [*light_names(), *songs.phrases()],
         })
     elif kind == "ping":
         await session.send({"type": "pong", "t": msg.get("t")})
