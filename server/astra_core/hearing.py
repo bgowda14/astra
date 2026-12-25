@@ -51,9 +51,22 @@ def to_wav(pcm: bytes) -> bytes:
 def _get_client():
     global _client
     if _client is None:
+        import httpx
         import openai
-        _client = openai.AsyncOpenAI(api_key=config.OPENAI_API_KEY, timeout=WAIT_S + 2, max_retries=0)
+        # Kept open between requests: connecting again takes longer than listening does.
+        _client = openai.AsyncOpenAI(
+            api_key=config.OPENAI_API_KEY, timeout=WAIT_S + 2, max_retries=0,
+            http_client=openai.DefaultAsyncHttpxClient(limits=httpx.Limits(keepalive_expiry=120)))
     return _client
+
+
+async def warm() -> None:
+    """Connects to OpenAI while you're still speaking, so the first request isn't slow. Free."""
+    if on():
+        try:
+            await _get_client().models.retrieve(config.HEARING_MODEL)
+        except Exception as e:
+            log.info("couldn't connect ahead: %s", type(e).__name__)
 
 
 def keywords(names: list[str]) -> list[str]:

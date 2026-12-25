@@ -1973,6 +1973,7 @@ def is_owner_device(session: Session, msg: dict) -> bool:
     return True
 
 
+warming: set[asyncio.Task] = set()   # held so they aren't dropped halfway
 APP_ACTIONS = ("lights", "timer_cancel", "music_control", "todo_done", "camera_live", "camera_mode")
 
 
@@ -1984,6 +1985,8 @@ async def handle(session: Session, msg: dict) -> None:
         session.client = str(msg.get("client") or "unknown")
         session.brief = msg.get("brief") is True
         session.owner_device = is_owner_device(session, msg)
+        warming.add(task := asyncio.create_task(hearing.warm()))
+        task.add_done_callback(warming.discard)
         await session.send({
             "type": "welcome",
             "server": "astra-core",
