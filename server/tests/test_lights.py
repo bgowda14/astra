@@ -168,3 +168,42 @@ def test_brief_visitors_are_not_given_reminders():
     assert asyncio.run(hub.broadcast({"type": "reminder"})) == 1
     assert asyncio.run(hub.broadcast({"type": "lights_state"})) == 2
     assert island.got == ["lights_state"] and phone.got == ["reminder", "lights_state"]
+
+
+def test_a_renamed_bulb_answers_only_to_its_new_name(lights):
+    assert lights.rename("aa", "Fado") == "Bulb 1"
+    assert lights.find("fado") == "aa" and lights.find("Bulb 1") is None
+    assert lights.find("fato") == "aa"          # a close hearing still finds it
+    assert lights.find("lamp") is None           # nothing close: no guessing
+    for bad in ("both", "", "x" * 30, "Fado!"):
+        with pytest.raises(ValueError):
+            lights.rename("bb", bad)
+    lights.rename("bb", "Lamp")
+    with pytest.raises(ValueError):
+        lights.rename("bb", "fado")              # already taken
+    lights._save()
+    assert L.Lights(store=lights.store).bulbs["aa"].name == "Fado"
+
+
+@pytest.mark.asyncio
+async def test_turn_on_fado_changes_only_fado(monkeypatch, lights):
+    async def nothing(*a, **k):
+        return []
+
+    monkeypatch.setattr(main, "lights", lights)
+    monkeypatch.setattr(main, "light_sync", None)
+    monkeypatch.setattr(main.hub, "broadcast", nothing)
+    main.current_speaker.set("sir")
+    out = await main.tool_rename_light({"bulb": "Bulb 1", "new_name": "Fado"})
+    assert out["ok"] and out["now"] == "Fado"
+    await main.tool_rename_light({"bulb": "Bulb 2", "new_name": "Lamp"})
+    FakeWiz.sent.clear()
+    out = await main.tool_set_lights({"bulbs": "fado", "on": True})
+    assert [s[0] for s in FakeWiz.sent] == ["10.0.0.10"]        # only Fado's address
+    assert not (await main.tool_set_lights({"bulbs": "Bulb 1", "on": True}))["ok"]
+    assert (await main.tool_rename_light({"bulb": "Fado", "new_name": "Lamp"}))["ok"] is False
+    FakeWiz.sent.clear()
+    assert (await main.tool_find_light({"bulb": "Lamp"}))["blinked"] == "Lamp"
+    assert {s[0] for s in FakeWiz.sent} == {"10.0.0.11"} and len(FakeWiz.sent) == 7   # 3 x (off, on) + put back
+    main.current_speaker.set(None)
+    assert not (await main.tool_rename_light({"bulb": "Fado", "new_name": "Hall"}))["ok"]

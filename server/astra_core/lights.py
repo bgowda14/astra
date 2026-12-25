@@ -13,6 +13,7 @@ import asyncio
 import colorsys
 import json
 import logging
+import re
 import time
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
@@ -86,6 +87,44 @@ class Lights:
                 "bulbs": {m: {"name": b.name, "ip": b.ip} for m, b in self.bulbs.items()}}
         self.store.parent.mkdir(parents=True, exist_ok=True)
         self.store.write_text(json.dumps(data, indent=2))
+
+    def find(self, name: str) -> str | None:
+        """The MAC of the bulb a spoken name means: exact first, then a close match
+        ("fado" heard as "fato"), as long as only one bulb fits."""
+        import difflib
+        said = " ".join(name.lower().split())
+        by_name = {" ".join(b.name.lower().split()): mac for mac, b in self.bulbs.items()}
+        if said in by_name:
+            return by_name[said]
+        if any(c.isdigit() for c in said):   # "Bulb 1" must never turn into "Bulb 2"
+            return None
+        close = difflib.get_close_matches(said, list(by_name), n=2, cutoff=0.75)
+        return by_name[close[0]] if len(close) == 1 else None
+
+    def rename(self, mac: str, new_name: str) -> str:
+        """Gives a bulb a new name (kept in lights.json). Returns the name it had."""
+        new_name = " ".join(new_name.split())
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9 '-]{0,19}", new_name):
+            raise ValueError("A light's name can be up to 20 letters, numbers or spaces.")
+        if new_name.lower() in ("all", "both", "everything", "lights", "light"):
+            raise ValueError(f"\u201c{new_name}\u201d would be confused with all the lights.")
+        taken = [b for m, b in self.bulbs.items() if m != mac and b.name.lower() == new_name.lower()]
+        if taken:
+            raise ValueError(f"Another light is already called {taken[0].name}.")
+        old, self.bulbs[mac].name = self.bulbs[mac].name, new_name
+        self._save()
+        return old
+
+    async def flash(self, mac: str, times: int = 3) -> None:
+        """Blinks one bulb so you can see which it is, then puts it back."""
+        b = self.bulbs[mac]
+        was_on, was_level = b.on, b.brightness
+        for _ in range(times):
+            await self.apply([mac], on=False)
+            await asyncio.sleep(0.5)
+            await self.apply([mac], on=True, brightness=1.0)
+            await asyncio.sleep(0.5)
+        await self.apply([mac], on=was_on, brightness=was_level)
 
     def state(self) -> list[dict]:
         return [b.public() for b in sorted(self.bulbs.values(), key=lambda b: b.name)]

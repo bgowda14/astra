@@ -176,6 +176,8 @@ async def lifespan(_: FastAPI):
     tv.on_failure = announce   # "it never started" is said out loud, even after Astra answered
     if hasattr(agent, "tools"):   # the OpenAI brain can act on the lights
         agent.tools["set_lights"] = (SET_LIGHTS_TOOL, tool_set_lights)
+        agent.tools["rename_light"] = (RENAME_LIGHT_TOOL, tool_rename_light)
+        agent.tools["find_light"] = (FIND_LIGHT_TOOL, tool_find_light)
         agent.tools["tv_light_sync"] = (TV_LIGHT_SYNC_TOOL, tool_tv_light_sync)
         agent.tools["set_camera_mode"] = (SET_CAMERA_MODE_TOOL, tool_set_camera_mode)
         agent.tools["get_calendar"] = (day_mod.GET_CALENDAR_TOOL, tool_get_calendar)
@@ -1022,7 +1024,8 @@ SET_LIGHTS_TOOL = {"type": "function", "function": {
                     "including follow-ups that only make sense from the conversation ('back to cozy', 'a bit "
                     "dimmer', 'now the other one'). Leave out anything that shouldn't change."),
     "parameters": {"type": "object", "additionalProperties": False, "properties": {
-        "bulbs": {"type": "string", "description": "'all' (default), or one bulb's name, e.g. 'Bulb 1'"},
+        "bulbs": {"type": "string", "description": "'all' (default), or one bulb's name as listed in the lights "
+                                                   "summary, e.g. 'Fado'. One bulb only: never switch the other."},
         "on": {"type": "boolean", "description": "true to switch on, false to switch off"},
         "mood": {"type": "string", "enum": list(MOODS), "description": "a preset scene"},
         "color": {"type": "string", "enum": list(COLOURS)},
@@ -1031,15 +1034,69 @@ SET_LIGHTS_TOOL = {"type": "function", "function": {
 }}
 
 
+RENAME_LIGHT_TOOL = {"type": "function", "function": {
+    "name": "rename_light",
+    "description": ("Give a bulb a new name ('call Bulb 1 Fado', 'rename the lamp to reading light'). After that "
+                    "its new name is the only one that works. Use find_light first if they don't know which "
+                    "bulb is which. Say the new name back."),
+    "parameters": {"type": "object", "additionalProperties": False, "required": ["bulb", "new_name"], "properties": {
+        "bulb": {"type": "string", "description": "the bulb's current name"},
+        "new_name": {"type": "string", "description": "up to 20 letters, numbers or spaces"},
+    }},
+}}
+
+FIND_LIGHT_TOOL = {"type": "function", "function": {
+    "name": "find_light",
+    "description": ("Blink one bulb three times so they can see which it is ('which one is Bulb 1?', 'show me "
+                    "Fado'). Then tell them to say what they'd like to call it, if they want to rename it."),
+    "parameters": {"type": "object", "additionalProperties": False, "required": ["bulb"], "properties": {
+        "bulb": {"type": "string", "description": "the bulb's name"},
+    }},
+}}
+
+
+def _no_such_bulb(said: str) -> dict:
+    return {"ok": False, "error": f"no bulb called {said}; the bulbs are "
+                                  f"{', '.join(b.name for b in lights.bulbs.values())}"}
+
+
+async def tool_rename_light(args: dict) -> dict:
+    if lights is None or not lights.bulbs:
+        return {"ok": False, "error": "no lights are set up"}
+    if current_speaker.get() is None:
+        return needs_passphrase("rename the lights")
+    mac = lights.find(str(args.get("bulb") or ""))
+    if mac is None:
+        return _no_such_bulb(str(args.get("bulb") or ""))
+    try:
+        old = lights.rename(mac, str(args.get("new_name") or ""))
+    except ValueError as e:
+        return {"ok": False, "error": str(e)}
+    await hub.broadcast({"type": "lights_state", "bulbs": lights.state()})
+    return {"ok": True, "was": old, "now": lights.bulbs[mac].name, "bulbs": lights_summary()}
+
+
+async def tool_find_light(args: dict) -> dict:
+    if lights is None or not lights.bulbs:
+        return {"ok": False, "error": "no lights are set up"}
+    mac = lights.find(str(args.get("bulb") or ""))
+    if mac is None:
+        return _no_such_bulb(str(args.get("bulb") or ""))
+    await end_light_sync()
+    await lights.flash(mac)
+    await hub.broadcast({"type": "lights_state", "bulbs": lights.state()})
+    return {"ok": True, "blinked": lights.bulbs[mac].name}
+
+
 async def tool_set_lights(args: dict) -> dict:
     """The brain's lights tool: applies the change and tells every phone."""
     if lights is None or not lights.bulbs:
         return {"ok": False, "error": "no lights are set up"}
-    names = {b.name.lower(): mac for mac, b in lights.bulbs.items()}
-    target = str(args.get("bulbs") or "all").lower()
-    macs = None if target in ("all", "both", "") else [names[target]] if target in names else None
-    if target not in ("all", "both", "") and macs is None:
-        return {"ok": False, "error": f"no bulb called {args.get('bulbs')}; bulbs are {', '.join(names)}"}
+    target = str(args.get("bulbs") or "all").strip()
+    everything = target.lower() in ("all", "both", "")
+    macs = None if everything else [lights.find(target)]
+    if not everything and macs == [None]:
+        return _no_such_bulb(target)
     hue = sat = bright = None
     if args.get("mood") in MOODS:
         hue, sat, bright = MOODS[args["mood"]]
@@ -1112,6 +1169,13 @@ def home_summary() -> str:
     return (lights_summary() + ("\n" + light_sync.summary() if light_sync else "")
             + ("\n" + camera.summary() if camera else "") + "\n" + weather.summary()
             + "\n" + spotify.summary() + "\n" + tv.summary())
+
+
+def light_names() -> list[str]:
+    """Names you gave your bulbs, for the phone's recognizer ("Fado" isn't an everyday word)."""
+    if lights is None:
+        return []
+    return [b.name for b in lights.bulbs.values() if not re.fullmatch(r"Bulb \d+", b.name)]
 
 
 def lights_summary() -> str:
@@ -1750,7 +1814,7 @@ async def handle(session: Session, msg: dict) -> None:
             "message": "Astra's brain is online.",
             "owner_device": session.owner_device,
             # Names the phone's speech recognizer should expect (Tamil and Kannada songs).
-            "words": songs.phrases(),
+            "words": [*songs.phrases(), *light_names()],
         })
     elif kind == "ping":
         await session.send({"type": "pong", "t": msg.get("t")})
