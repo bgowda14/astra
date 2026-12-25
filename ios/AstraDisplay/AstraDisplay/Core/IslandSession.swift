@@ -154,7 +154,7 @@ final class IslandSession {
         lights.send = { [weak connection] macs, on, hue, saturation, brightness in
             connection?.setLights(macs, on: on, hue: hue, saturation: saturation, brightness: brightness)
         }
-        connection.onLightsState = { lights.update(fromServer: $0) }
+        connection.onLightsState = { lights.update(fromServer: $0, sync: $1) }
         let brain = Brain(lights: lights, connection: connection)
         pieces = (connection, brain, Date())
         connection.connect()

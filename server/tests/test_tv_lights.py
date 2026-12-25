@@ -151,7 +151,7 @@ def test_voice_start_and_stop_put_the_lamps_back(monkeypatch):
         running = False
         found = "video"
 
-        def start(self):
+        def start(self, macs=None):
             calls.append("start")
             self.running = True
             return True
@@ -159,15 +159,24 @@ def test_voice_start_and_stop_put_the_lamps_back(monkeypatch):
         async def sees(self):
             return self.found
 
-        async def stop(self):
+        async def release(self, macs=None):
             was, self.running = self.running, False
             calls.append("stop")
-            return was
+            return ["aa"] if was else []
+
+        def follows(self, mac):
+            return self.running
+
+        def status(self):
+            return "following" if self.running else "off"
 
     class FakeLights:
         bulbs = {"aa": object()}
 
-        async def resend(self):
+        def state(self):
+            return []
+
+        async def resend(self, macs=None):
             calls.append("resend")
             return []
 
@@ -220,3 +229,77 @@ def test_it_notices_when_the_tv_isnt_connected():
     assert found == "no tv" and "isn't connected" in said
     assert asyncio.run(look({"tv": True}))[0] == "no video"
     assert asyncio.run(look({"tv": True}, {"videoId": "v", "state": "1", "currentTime": "3"}))[0] == "video"
+
+
+def test_one_lamp_can_follow_on_its_own(monkeypatch):
+    shown, sent, told = [], [], []
+    monkeypatch.setattr(T.Lamps, "show", lambda self, ip, colour, smooth=T.SMOOTH: shown.append((ip, colour)))
+
+    class FakeTrack:
+        def __init__(self, video_id):
+            self.video_id = video_id
+
+        async def follow(self, seconds):
+            pass
+
+        def forget_before(self, seconds):
+            pass
+
+        def at(self, seconds):
+            return {"left": (255, 0, 0, 50), "right": (0, 0, 255, 50), "all": (9, 9, 9, 50)}
+
+        async def close(self):
+            pass
+
+    async def watch(address, heard):
+        heard({"tv": True})
+        heard({"videoId": "vid", "currentTime": "3", "state": "1"})
+        await asyncio.Event().wait()
+
+    async def send(self, b):
+        sent.append((b.name, b.on))
+        b.reachable = True
+
+    async def broadcast(msg):
+        told.append(msg)
+        return 1
+
+    lights = L.Lights.__new__(L.Lights)
+    lights._lock = asyncio.Lock()
+    lights.bulbs = {"aa": L.Bulb("aa", "Fado", ip="10.0.0.10", on=True), "bb": L.Bulb("bb", "Lamp", ip="10.0.0.11")}
+    monkeypatch.setattr(L.Lights, "_send", send)
+    monkeypatch.setattr(main, "lights", lights)
+    monkeypatch.setattr(main.hub, "broadcast", broadcast)
+    monkeypatch.setenv("ASTRA_TV_ADDRESS", "192.0.2.5")
+
+    def syncing():
+        return [b["name"] for b in main.lights_message()["bulbs"] if b["sync"]]
+
+    async def run():
+        sync = T.TVLightSync(lights, "tv", watch=watch, track=FakeTrack)
+        monkeypatch.setattr(main, "light_sync", sync)
+        await main.switch_light_sync({"on": True, "bulbs": ["aa"]})
+        await asyncio.sleep(0.25)
+        assert syncing() == ["Fado"] and told[-1]["sync"] in ("waiting", "following")
+        assert main.lights_message()["sync"] == "following"
+        assert set(shown) == {("10.0.0.10", (9, 9, 9, 50))}      # alone: the whole picture, and only Fado
+        # Changing the other lamp leaves the sync alone.
+        await main.set_lights({"bulbs": ["bb"], "hue": 0.5})
+        assert syncing() == ["Fado"] and sent == [("Lamp", True)]
+        # Both, then one is taken off and goes back to how it was; the other carries on.
+        assert "Lamp" in (await main.tool_tv_light_sync({"on": True, "bulb": "Lamp"}))["result"]
+        shown.clear()
+        await asyncio.sleep(0.25)
+        assert {("10.0.0.10", (255, 0, 0, 50)), ("10.0.0.11", (0, 0, 255, 50))} <= set(shown)
+        sent.clear()
+        await main.switch_light_sync({"on": False, "bulbs": ["aa"]})
+        assert syncing() == ["Lamp"] and sent == [("Fado", True)]
+        # Turning the last one off ends the sync.
+        await main.set_lights({"bulbs": ["bb"], "on": False})
+        assert not sync.running and main.lights_message()["sync"] == "off"
+        # An unknown lamp never means "all of them".
+        await main.switch_light_sync({"on": True, "bulbs": ["zz"]})
+        await main.switch_light_sync({"on": True, "bulbs": []})
+        assert not sync.running
+        assert not (await main.tool_tv_light_sync({"on": True, "bulb": "kitchen"}))["ok"]
+    asyncio.run(run())

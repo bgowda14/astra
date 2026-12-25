@@ -195,10 +195,11 @@ class Lights:
                 log.info("bulb %s is at %s", bulb.name, ip)
         return changed
 
-    async def refresh(self) -> None:
-        """Reads each bulb's real state (someone may have used the WiZ app or a switch)."""
+    async def refresh(self, skip: set[str] = frozenset()) -> None:
+        """Reads each bulb's real state (someone may have used the WiZ app or a switch).
+        Lamps following the TV are skipped: their colour of the moment isn't their own."""
         for b in list(self.bulbs.values()):
-            if not b.ip:
+            if not b.ip or b.mac in skip:
                 continue
             try:
                 light = self._light(b)
@@ -236,7 +237,7 @@ class Lights:
     async def apply(self, macs: list[str] | None, on: bool | None = None, hue: float | None = None,
                     saturation: float | None = None, brightness: float | None = None) -> list[dict]:
         """Sets the wanted state on some bulbs (None = all) and returns every bulb's state."""
-        targets = [self.bulbs[m] for m in (macs or list(self.bulbs)) if m in self.bulbs]
+        targets = [self.bulbs[m] for m in (list(self.bulbs) if macs is None else macs) if m in self.bulbs]
         async with self._lock:
             for b in targets:
                 if hue is not None:
@@ -252,10 +253,10 @@ class Lights:
             await asyncio.gather(*(self._send(b) for b in targets))
         return self.state()
 
-    async def resend(self) -> list[dict]:
-        """Sends every bulb its wanted state again (puts them back after TV light sync)."""
+    async def resend(self, macs: list[str] | None = None) -> list[dict]:
+        """Sends bulbs (None = all) their wanted state again (puts them back after TV light sync)."""
         async with self._lock:
-            await asyncio.gather(*(self._send(b) for b in self.bulbs.values()))
+            await asyncio.gather(*(self._send(b) for m, b in self.bulbs.items() if macs is None or m in macs))
         return self.state()
 
     async def _send(self, b: Bulb) -> None:

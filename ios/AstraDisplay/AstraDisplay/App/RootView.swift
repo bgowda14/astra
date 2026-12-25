@@ -211,6 +211,7 @@ struct PageIndicator: View {
                         .font(.system(size: active ? 14 : 13, weight: active ? .semibold : .medium))
                         .foregroundStyle(active ? .black : .white.opacity(0.45))
                         .frame(width: 30, height: 30)
+                        .contentShape(Rectangle())   // the whole spot, not just the thin symbol
                         .background {
                             if active {
                                 Circle()

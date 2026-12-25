@@ -220,7 +220,7 @@ final class ConnectionManager {
     }
 
     /// The real lights' state, whenever any phone (or a wall switch) changes it.
-    var onLightsState: (@MainActor ([[String: Any]]) -> Void)?
+    var onLightsState: (@MainActor ([[String: Any]], String) -> Void)?
 
     /// Asks the server to change the lights (nil MACs = every bulb).
     func setLights(_ macs: [String]?, on: Bool?, hue: Double?, saturation: Double?, brightness: Double?) {
@@ -230,6 +230,13 @@ final class ConnectionManager {
         if let hue { msg["hue"] = hue }
         if let saturation { msg["saturation"] = saturation }
         if let brightness { msg["brightness"] = brightness }
+        sendAny(msg)
+    }
+
+    /// Puts bulbs (nil = every one) on or off TV sync.
+    func syncLights(_ macs: [String]?, on: Bool) {
+        var msg: [String: Any] = ["type": "light_sync", "on": on]
+        if let macs { msg["bulbs"] = macs }
         sendAny(msg)
     }
 
@@ -458,7 +465,7 @@ final class ConnectionManager {
         case "camera_alert":
             if let text = msg["text"] as? String { onCameraAlert?(text) }
         case "lights_state":
-            if let bulbs = msg["bulbs"] as? [[String: Any]] { onLightsState?(bulbs) }
+            if let bulbs = msg["bulbs"] as? [[String: Any]] { onLightsState?(bulbs, msg["sync"] as? String ?? "off") }
         case "reminder":
             if let text = msg["text"] as? String {
                 let wav = (msg["audio"] as? String).flatMap { Data(base64Encoded: $0) }

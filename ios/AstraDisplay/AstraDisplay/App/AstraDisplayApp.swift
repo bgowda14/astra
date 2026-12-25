@@ -30,7 +30,8 @@ struct AstraDisplayApp: App {
                     lights.send = { macs, on, hue, sat, bright in
                         connection.setLights(macs, on: on, hue: hue, saturation: sat, brightness: bright)
                     }
-                    connection.onLightsState = { bulbs in lights.update(fromServer: bulbs) }
+                    lights.sendSync = { macs, on in connection.syncLights(macs, on: on) }
+                    connection.onLightsState = { bulbs, sync in lights.update(fromServer: bulbs, sync: sync) }
                     // Claps only turn the lights ON (a stray noise must never plunge
                     // the room into darkness); "Astra, lights off" turns them off.
                     voice.claps.onTripleClap = { if !lights.anyOn { lights.setAll(true) } }

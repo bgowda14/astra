@@ -276,6 +276,8 @@ class TVLightSync:
         self.lights, self.address = lights, address
         self.watch = watch                     # async (address, on_event) -> runs until cancelled
         self.track_class = track
+        self.macs: set[str] = set()            # the lamps that follow; the others are left alone
+        self.on_change = None                  # called when status() changes
         self.playback = Playback()
         self.track: Track | None = None
         self._tasks: list[asyncio.Task] = []
@@ -284,6 +286,18 @@ class TVLightSync:
     @property
     def running(self) -> bool:
         return any(not t.done() for t in self._tasks)
+
+    def follows(self, mac: str) -> bool:
+        return self.running and mac in self.macs
+
+    def status(self) -> str:
+        """For the app: "off", "following", "no tv" (YouTube isn't connected) or "waiting"."""
+        if not self.running:
+            return "off"
+        p = self.playback
+        if p.video_id and p.state in (PLAYING, PAUSED, BUFFERING):
+            return "following"
+        return "no tv" if p.tv is False else "waiting"
 
     def summary(self) -> str:
         if not self.running:
@@ -294,7 +308,8 @@ class TVLightSync:
             what = "but the TV's YouTube isn't connected to you, so there is no video to follow"
         else:
             what = "waiting for a YouTube video"
-        return f"TV light sync: on, {what}."
+        names = ", ".join(b.name for m, b in self.lights.bulbs.items() if m in self.macs)
+        return f"TV light sync: on{f' for {names}' if names else ''}, {what}."
 
     async def sees(self, wait: float = 5.0) -> str:
         """What it found just after starting: "video", "no tv" or "no video"."""
@@ -305,15 +320,31 @@ class TVLightSync:
             await asyncio.sleep(0.1)
         return "no tv" if self.playback.tv is False else "no video"
 
-    def start(self) -> bool:
-        """False if it was already on."""
+    def start(self, macs: list[str] | None = None) -> bool:
+        """Adds these lamps (None = all of them). False if they were all following already."""
+        wanted = {m for m in self.lights.bulbs if macs is None or m in macs}
         if self.running:
-            return False
+            new = wanted - self.macs
+            self.macs |= new
+            return bool(new)
+        self.macs = wanted
         self.playback = Playback()
         self.started_at = time.monotonic()
         self._tasks = [asyncio.create_task(self._watch()), asyncio.create_task(self._show())]
         log.info("tv lights: on")
         return True
+
+    async def release(self, macs: list[str] | None = None) -> list[str]:
+        """Lets go of these lamps (None = all) and says which had been following.
+        The rest carry on; with none left it stops."""
+        if not self.running:
+            await self.stop()
+            return []
+        gone = [m for m in self.macs if macs is None or m in macs]
+        self.macs = self.macs - set(gone)
+        if not self.macs:
+            await self.stop()
+        return gone
 
     async def stop(self) -> bool:
         """False if it wasn't on. The caller puts the lamps back."""
@@ -331,11 +362,14 @@ class TVLightSync:
 
     async def _watch(self) -> None:
         def heard(event: dict) -> None:
+            before = self.status()
             self.playback.update(event)
+            if self.on_change and self.status() != before:
+                self.on_change()
         await self.watch(self.address, heard)
 
     def _bulbs(self) -> list:
-        return [b for b in self.lights.bulbs.values() if b.ip]
+        return [b for m, b in self.lights.bulbs.items() if b.ip and m in self.macs]
 
     async def _show(self) -> None:
         lamps = Lamps()
@@ -365,6 +399,7 @@ class TVLightSync:
         if colours is None:
             return
         bulbs = self._bulbs()
-        zones = zones_for([b.name for b in bulbs])
+        # A lamp on its own takes the whole picture, not one half of it.
+        zones = zones_for([b.name for b in bulbs]) if len(bulbs) > 1 else {b.name: "all" for b in bulbs}
         for b in bulbs:
             lamps.show(b.ip, colours[zones[b.name]])

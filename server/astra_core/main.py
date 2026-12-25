@@ -199,6 +199,7 @@ async def lifespan(_: FastAPI):
         lights = Lights()
     if light_sync is None:
         light_sync = TVLightSync(lights, tv.address, watch=youtube_cast.follow)
+        light_sync.on_change = lambda: asyncio.create_task(tell_lights())
     if hasattr(agent, "on_tool"):
         agent.on_tool = _note_action
         agent.on_result = _log_tool
@@ -471,7 +472,7 @@ async def lights_switch(request: Request) -> Response:
         return JSONResponse({"ok": False, "error": "No lights are set up."}, status_code=503)
     await end_light_sync()
     state = await lights.apply(None, on=on)
-    await hub.broadcast({"type": "lights_state", "bulbs": state})
+    await tell_lights()
     if not all(b["reachable"] for b in state):
         return JSONResponse({"ok": False, "error": "Some lights didn't respond."}, status_code=502)
     return JSONResponse({"ok": True})
@@ -548,8 +549,9 @@ async def tv_link(request: Request) -> Response:
     except youtube_cast.CastError as e:
         return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
     if light_sync is not None and light_sync.running:   # it was still listening to the old link
+        following = list(light_sync.macs)
         await light_sync.stop()
-        light_sync.start()
+        light_sync.start(following)
     return JSONResponse({"ok": True})
 
 
@@ -1162,7 +1164,7 @@ async def tool_rename_light(args: dict) -> dict:
         old = lights.rename(mac, str(args.get("new_name") or ""))
     except ValueError as e:
         return {"ok": False, "error": str(e)}
-    await hub.broadcast({"type": "lights_state", "bulbs": lights.state()})
+    await tell_lights()
     return {"ok": True, "was": old, "now": lights.bulbs[mac].name, "bulbs": lights_summary()}
 
 
@@ -1172,9 +1174,9 @@ async def tool_find_light(args: dict) -> dict:
     mac = lights.find(str(args.get("bulb") or ""))
     if mac is None:
         return _no_such_bulb(str(args.get("bulb") or ""))
-    await end_light_sync()
+    await end_light_sync([mac])
     await lights.flash(mac)
-    await hub.broadcast({"type": "lights_state", "bulbs": lights.state()})
+    await tell_lights()
     return {"ok": True, "blinked": lights.bulbs[mac].name}
 
 
@@ -1196,9 +1198,9 @@ async def tool_set_lights(args: dict) -> dict:
         bright = max(5, min(100, args["brightness"])) / 100
     on = args.get("on") if isinstance(args.get("on"), bool) else None
     before = lights_summary()
-    await end_light_sync()
+    await end_light_sync(macs)
     state = await lights.apply(macs, on=on, hue=hue, saturation=sat, brightness=bright)
-    await hub.broadcast({"type": "lights_state", "bulbs": state})
+    await tell_lights()
     ok = all(b["reachable"] for b in state if macs is None or b["mac"] in macs)
     return {"ok": ok,
             "result": "Done, the change was applied just now." if ok else "Some bulbs didn't respond.",
@@ -1212,17 +1214,34 @@ TV_LIGHT_SYNC_TOOL = {"type": "function", "function": {
                     "with the TV', 'make the lamps match the TV', 'stop syncing the lights'."),
     "parameters": {"type": "object", "additionalProperties": False, "required": ["on"], "properties": {
         "on": {"type": "boolean", "description": "true to start, false to stop"},
+        "bulb": {"type": "string", "description": "one bulb's name, if they named one; the others stay as they "
+                                                 "are. Leave out for all of them. For 'only sync Fado', also "
+                                                 "stop any other bulb that is syncing."},
     }},
 }}
 
 
-async def start_light_sync() -> str:
+def lights_message() -> dict:
+    """The bulbs for the apps, with which of them follow the TV and how that is going."""
+    bulbs = [{**b, "sync": bool(light_sync and light_sync.follows(b["mac"]))} for b in lights.state()] if lights else []
+    return {"type": "lights_state", "bulbs": bulbs, "sync": light_sync.status() if light_sync else "off"}
+
+
+async def tell_lights() -> None:
+    await hub.broadcast(lights_message())
+
+
+async def start_light_sync(macs: list[str] | None = None) -> str:
     if lights is None or not lights.bulbs or light_sync is None:
         return "There are no lights set up to sync."
     if not tv.address:
         return "I don't know the TV's address, so I can't sync the lights with it."
-    already = not light_sync.start()
+    already = not light_sync.start(macs)
+    await tell_lights()
     found = await light_sync.sees()
+    if found == "video" and macs:
+        names = " and ".join(lights.bulbs[m].name for m in macs)
+        return f"{names} was already following the TV." if already else f"Done. {names} is following the TV."
     if found == "video":
         return "The lights are already following the TV." if already else "Done. Your lights are following the TV."
     if found == "no tv" and tv.now and not tv.is_on(tv.now):
@@ -1233,14 +1252,32 @@ async def start_light_sync() -> str:
     return "Light sync is on. Your lights will follow the TV once a YouTube video is playing."
 
 
-async def end_light_sync(restore: bool = False) -> bool:
-    """Stops TV light sync. With restore, the lamps go back to how they were before it started."""
-    if light_sync is None or not await light_sync.stop():
+async def end_light_sync(macs: list[str] | None = None, restore: bool = False) -> bool:
+    """Takes these lamps (None = all) off TV light sync; the others keep following.
+    With restore, they go back to how they were before it started."""
+    if light_sync is None:
         return False
-    if restore and lights is not None:
-        state = await lights.resend()
-        await hub.broadcast({"type": "lights_state", "bulbs": state})
-    return True
+    released = await light_sync.release(macs)
+    if released and restore and lights is not None:
+        await lights.resend(released)
+        await tell_lights()
+    return bool(released)
+
+
+async def switch_light_sync(msg: dict) -> None:
+    """A sync button in the app, for one lamp or (without "bulbs") all of them."""
+    macs = msg.get("bulbs")
+    if lights is None or light_sync is None or not tv.address or not isinstance(msg.get("on"), bool):
+        return
+    if macs is not None:
+        macs = [m for m in macs if m in lights.bulbs] if isinstance(macs, list) else []
+        if not macs:
+            return
+    if msg["on"]:
+        light_sync.start(macs)
+    else:
+        await end_light_sync(macs, restore=True)
+    await tell_lights()
 
 
 async def light_sync_fast(text: str) -> str | None:
@@ -1255,10 +1292,15 @@ async def light_sync_fast(text: str) -> str | None:
 
 
 async def tool_tv_light_sync(args: dict) -> dict:
+    macs, said = None, str(args.get("bulb") or "").strip()
+    if said and said.lower() not in ("all", "both") and lights is not None:
+        if (mac := lights.find(said)) is None:
+            return _no_such_bulb(said)
+        macs = [mac]
     if args.get("on") is True:
-        return {"ok": True, "result": await start_light_sync()}
-    stopped = await end_light_sync(restore=True)
-    return {"ok": True, "result": "stopped, lamps put back" if stopped else "it wasn't on"}
+        return {"ok": True, "result": await start_light_sync(macs)}
+    stopped = await end_light_sync(macs, restore=True)
+    return {"ok": True, "result": "stopped, put back as before" if stopped else "it wasn't on"}
 
 
 def home_summary() -> str:
@@ -1301,10 +1343,10 @@ async def set_lights(msg: dict) -> None:
         return float(v) if isinstance(v, (int, float)) else None
     on = msg.get("on") if isinstance(msg.get("on"), bool) else None
     macs = msg.get("bulbs") if isinstance(msg.get("bulbs"), list) else None
-    await end_light_sync()
+    await end_light_sync(macs)
     state = await lights.apply(macs, on=on, hue=num("hue"), saturation=num("saturation"),
                                brightness=num("brightness"))
-    await hub.broadcast({"type": "lights_state", "bulbs": state})
+    await tell_lights()
 
 
 async def tool_set_camera_mode(args: dict) -> dict:
@@ -1901,12 +1943,14 @@ async def lights_watch() -> None:
     last = None
     while True:
         try:
-            if lights is not None and not (light_sync and light_sync.running):
-                await lights.discover()
-                await lights.refresh()
+            following = set(light_sync.macs) if light_sync and light_sync.running else set()
+            if lights is not None and not (following and following >= set(lights.bulbs)):
+                if not following:
+                    await lights.discover()
+                await lights.refresh(skip=following)
                 state = lights.state()
                 if state != last:
-                    await hub.broadcast({"type": "lights_state", "bulbs": state})
+                    await tell_lights()
                     last = state
         except Exception:
             log.exception("lights watch")
@@ -1984,7 +2028,7 @@ def is_owner_device(session: Session, msg: dict) -> bool:
 
 
 warming: set[asyncio.Task] = set()   # held so they aren't dropped halfway
-APP_ACTIONS = ("lights", "timer_cancel", "music_control", "todo_done", "camera_live", "camera_mode")
+APP_ACTIONS = ("lights", "light_sync", "timer_cancel", "music_control", "todo_done", "camera_live", "camera_mode")
 
 
 async def handle(session: Session, msg: dict) -> None:
@@ -2019,13 +2063,15 @@ async def handle(session: Session, msg: dict) -> None:
         asyncio.create_task(speak_for_phone(session, msg))
     elif kind == "lights":
         asyncio.create_task(set_lights(msg))
+    elif kind == "light_sync":
+        asyncio.create_task(switch_light_sync(msg))
     elif kind == "debug":
         # Measurements from the phone (e.g. each loud sound, for tuning clap detection).
         fields = " ".join(f"{k}={v:.3f}" if isinstance(v, float) else f"{k}={v}"
                           for k, v in msg.items() if k != "type")
         log.info("phone %s: %s", session.client, fields)
     elif kind == "lights_get":
-        await session.send({"type": "lights_state", "bulbs": lights.state() if lights else []})
+        await session.send(lights_message())
         if camera:
             await session.send({"type": "camera_state", **camera.state()})
         if day_watcher:

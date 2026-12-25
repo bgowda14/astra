@@ -7,10 +7,14 @@ struct Bulb: Identifiable, Equatable {
     var mac: String?
     var reachable = true
     var isOn = true
+    /// Following the colours of the YouTube video on the TV.
+    var syncing = false
     var hue = 0.08
     var saturation = 0.7
     var brightness = 0.8
 
+    /// Lit right now, by itself or by the TV.
+    var lit: Bool { isOn || syncing }
     var color: Color { Color(hue: hue, saturation: saturation, brightness: 1) }
 }
 
@@ -45,6 +49,10 @@ enum LightMood: String, CaseIterable, Identifiable {
 final class LightsStore {
     /// Sends a change to the server: (bulb MACs or nil = all, on, hue, saturation, brightness).
     var send: (([String]?, Bool?, Double?, Double?, Double?) -> Void)?
+    /// Puts bulbs on or off TV sync: (bulb MACs or nil = all, on).
+    var sendSync: (([String]?, Bool) -> Void)?
+    /// How the TV sync is going, from the server: "off", "following", "waiting" or "no tv".
+    private(set) var syncStatus = "off"
     private var lastLocalChange = Date.distantPast
     private var throttled: Task<Void, Never>?
     private var queued: (Bool?, Double?, Double?, Double?)?
@@ -54,13 +62,21 @@ final class LightsStore {
     var bulbs: [Bulb] = (UserDefaults.standard.stringArray(forKey: namesKey) ?? ["Bulb 1", "Bulb 2"])
         .enumerated().map { Bulb(id: $0.offset, name: $0.element) }
     /// When linked, the wheel, brightness and moods drive every bulb at once.
-    var linked = true { didSet { if linked { syncToSelected() } } }
+    var linked = true
     var selected = 0
 
     var active: Bulb { bulbs[selected] }
-    var anyOn: Bool { bulbs.contains(where: \.isOn) }
+    var anyOn: Bool { bulbs.contains(where: \.lit) }
+    var allSyncing: Bool { bulbs.allSatisfy(\.syncing) }
+    var anySyncing: Bool { bulbs.contains(where: \.syncing) }
 
-    private var targets: [Int] { linked ? Array(bulbs.indices) : [selected] }
+    /// The bulbs the wheel, brightness and moods change. With one bulb on TV
+    /// sync and one not, "both" means the free one, so the sync isn't broken.
+    private var targets: [Int] {
+        guard linked else { return [selected] }
+        let free = bulbs.indices.filter { !bulbs[$0].syncing }
+        return free.isEmpty ? Array(bulbs.indices) : free
+    }
 
     /// MACs to address: nil means every bulb.
     private func macs(_ indices: [Int]) -> [String]? {
@@ -73,25 +89,44 @@ final class LightsStore {
             bulbs[i].hue = hue
             bulbs[i].saturation = saturation
             bulbs[i].isOn = true
+            bulbs[i].syncing = false
         }
         push(on: nil, hue: hue, saturation: saturation, brightness: nil, throttle: true)
     }
 
     func setBrightness(_ value: Double) {
-        for i in targets { bulbs[i].brightness = value }
+        for i in targets {
+            bulbs[i].brightness = value
+            bulbs[i].isOn = true
+            bulbs[i].syncing = false
+        }
         push(on: nil, hue: nil, saturation: nil, brightness: value, throttle: true)
     }
 
     func toggle(_ index: Int) {
-        bulbs[index].isOn.toggle()
+        bulbs[index].isOn = !bulbs[index].lit
+        bulbs[index].syncing = false
         lastLocalChange = Date()
         send?(macs([index]), bulbs[index].isOn, nil, nil, nil)
     }
 
     func setAll(_ on: Bool) {
-        for i in bulbs.indices { bulbs[i].isOn = on }
+        for i in bulbs.indices {
+            bulbs[i].isOn = on
+            bulbs[i].syncing = false
+        }
         lastLocalChange = Date()
         send?(nil, on, nil, nil, nil)
+    }
+
+    /// One bulb (or, with nil, all of them) follows the TV or stops doing so.
+    /// The server answers with the real state, so nothing is held back here.
+    func setSync(_ index: Int?, _ on: Bool) {
+        let which = index.map { [$0] } ?? Array(bulbs.indices)
+        guard index == nil || bulbs[which[0]].mac != nil else { return }
+        for i in which { bulbs[i].syncing = on }
+        lastLocalChange = .distantPast
+        sendSync?(index == nil ? nil : which.compactMap { bulbs[$0].mac }, on)
     }
 
     func apply(_ mood: LightMood) {
@@ -101,6 +136,7 @@ final class LightsStore {
             bulbs[i].saturation = s
             bulbs[i].brightness = b
             bulbs[i].isOn = true
+            bulbs[i].syncing = false
         }
         push(on: true, hue: h, saturation: s, brightness: b, throttle: false)
     }
@@ -128,24 +164,17 @@ final class LightsStore {
 
     /// The real bulbs, as reported by the server. Ignored for a moment after
     /// a local change, so a drag in progress isn't yanked back.
-    func update(fromServer list: [[String: Any]]) {
+    func update(fromServer list: [[String: Any]], sync: String = "off") {
+        syncStatus = sync
         guard Date().timeIntervalSince(lastLocalChange) > 1.0, !list.isEmpty else { return }
         bulbs = list.enumerated().map { i, d in
             Bulb(id: i, name: d["name"] as? String ?? "Bulb \(i + 1)", mac: d["mac"] as? String,
                  reachable: d["reachable"] as? Bool ?? false, isOn: d["on"] as? Bool ?? false,
+                 syncing: d["sync"] as? Bool ?? false,
                  hue: d["hue"] as? Double ?? 0.08, saturation: d["saturation"] as? Double ?? 0.7,
                  brightness: d["brightness"] as? Double ?? 0.8)
         }
         UserDefaults.standard.set(bulbs.map(\.name), forKey: Self.namesKey)
         if !bulbs.indices.contains(selected) { selected = 0 }
-    }
-
-    private func syncToSelected() {
-        let source = bulbs[selected]
-        for i in bulbs.indices {
-            bulbs[i].hue = source.hue
-            bulbs[i].saturation = source.saturation
-            bulbs[i].brightness = source.brightness
-        }
     }
 }
