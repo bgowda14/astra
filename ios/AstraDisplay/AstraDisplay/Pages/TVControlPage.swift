@@ -13,13 +13,18 @@ struct TVControlPage: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
-                HStack(alignment: .bottom) {
+        HStack(spacing: Theme.gap) {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .top) {
                     PageHeader(title: "Remote", subtitle: "Living room TV")
                     Spacer()
                     TVRemoteButton()
                 }
+                Spacer(minLength: 0)
+                Text(sender.problem ?? " ")
+                    .font(.astra(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.alarm)
+                    .lineLimit(2, reservesSpace: true)
                 HStack(spacing: 8) {
                     round("backward.end.fill", "Previous", .key("previous"))
                     round("play.fill", "Play", .key("play"))
@@ -30,24 +35,24 @@ struct TVControlPage: View {
                     round("arrow.uturn.backward", "Back", .key("back"))
                     round("house.fill", "TV home", .key("home"))
                     round("speaker.slash.fill", "Mute the TV", .button(.mute))
-                    round("power", "TV power", .button(.power), tint: Theme.nightRed)
+                    round("power", "TV power", .button(.power), tint: Theme.alarm)
                 }
-                Text(sender.problem ?? " ")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Theme.amber)
-                    .lineLimit(2, reservesSpace: true)
             }
-            .frame(width: 248)
+            .padding(18)
+            .frame(width: 270)
+            .frame(maxHeight: .infinity)
+            .panel(.frost, radius: 34)
 
-            Spacer(minLength: 16)
             arrows
-            Spacer(minLength: 16)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .panel(.paper, radius: 34)
+
             volume
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.ink)
         .padding(.leading, Theme.pageLeading)
         .padding(.trailing, Theme.pageTrailing)
-        .padding(.vertical, 24)
+        .padding(.vertical, Theme.pageVertical)
         .sensoryFeedback(.impact(weight: .light), trigger: presses)
     }
 
@@ -61,43 +66,46 @@ struct TVControlPage: View {
                 send(.key("ok"))
             } label: {
                 Text("OK")
-                    .font(.system(size: 22, weight: .bold))
-                    .frame(width: 90, height: 90)
+                    .font(.astra(size: 22, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: 92, height: 92)
+                    .background(Circle().fill(Theme.blush))
                     .contentShape(Circle())
             }
-            .buttonStyle(.plain)
-            .glassEffect(.regular.tint(Theme.cyan.opacity(0.35)).interactive(), in: .circle)
+            .buttonStyle(Squish())
         }
-        .frame(width: 240, height: 240)
-        .glassEffect(.regular, in: .circle)
+        .frame(width: 250, height: 250)
+        .background(Theme.inset, in: .circle)
     }
 
     private var volume: some View {
         VStack(spacing: 0) {
-            arrow("plus", "TV volume up", .button(.volumeUp), width: 72, height: 92)
+            arrow("plus", "TV volume up", .button(.volumeUp), width: 78, height: 104)
             VStack(spacing: 4) {
                 Image(systemName: "speaker.wave.2.fill").font(.system(size: 14, weight: .medium))
-                Text("VOL").font(.system(size: 10, weight: .semibold)).tracking(1.6)
+                Text("Volume").font(.astra(size: 12, weight: .medium))
             }
-            .foregroundStyle(.white.opacity(0.55))
-            .frame(height: 52)
-            arrow("minus", "TV volume down", .button(.volumeDown), width: 72, height: 92)
+            .foregroundStyle(Theme.ink.opacity(0.7))
+            .frame(maxHeight: .infinity)
+            arrow("minus", "TV volume down", .button(.volumeDown), width: 78, height: 104)
         }
-        .glassEffect(.regular, in: .capsule)
+        .frame(maxHeight: .infinity)
+        .background(Theme.coal, in: .capsule)
+        .environment(\.colorScheme, .dark)
     }
 
-    private func round(_ symbol: String, _ label: String, _ press: Press, tint: Color = .white) -> some View {
+    private func round(_ symbol: String, _ label: String, _ press: Press, tint: Color = Theme.ink) -> some View {
         Button {
             send(press)
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 19, weight: .medium))
                 .foregroundStyle(tint)
-                .frame(width: 56, height: 56)
+                .frame(width: 52, height: 52)
+                .background(Circle().fill(Theme.paper.opacity(0.9)))
                 .contentShape(Circle())
         }
-        .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
+        .buttonStyle(Squish())
         .accessibilityLabel(label)
     }
 
@@ -118,7 +126,7 @@ struct TVControlPage: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
-        .tint(.white)
+        .tint(Theme.ink)
         .buttonRepeatBehavior(.enabled)
         .accessibilityLabel(label)
     }

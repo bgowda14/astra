@@ -36,14 +36,13 @@ struct AstraIslandActivity: Widget {
             } minimal: {
                 Orb(size: 18)
             }
-            .keylineTint(Color(red: 0.40, green: 0.85, blue: 1.00))
+            .keylineTint(Color(red: 0.98, green: 0.55, blue: 0.62))
         }
     }
 }
 
 private let glow = LinearGradient(
-    colors: [Color(red: 0.40, green: 0.85, blue: 1.00), Color(red: 0.58, green: 0.40, blue: 1.00),
-             Color(red: 0.96, green: 0.38, blue: 0.86)],
+    colors: [Color(red: 1.00, green: 0.76, blue: 0.74), Color(red: 0.95, green: 0.38, blue: 0.48)],
     startPoint: .topLeading, endPoint: .bottomTrailing)
 
 private struct Orb: View {
@@ -51,9 +50,11 @@ private struct Orb: View {
 
     var body: some View {
         Circle()
-            .fill(glow)
-            .overlay(Circle().fill(.black).padding(size * 0.22))
-            .overlay(Circle().fill(glow).padding(size * 0.36).blur(radius: 1))
+            .fill(RadialGradient(colors: [Color(red: 1, green: 0.86, blue: 0.87), Color(red: 0.96, green: 0.50, blue: 0.58),
+                                          Color(red: 0.78, green: 0.22, blue: 0.38)],
+                                 center: .init(x: 0.34, y: 0.28), startRadius: 0, endRadius: size * 0.82))
+            .overlay(Ellipse().fill(.white.opacity(0.85)).blur(radius: size * 0.04)
+                .frame(width: size * 0.24, height: size * 0.15).offset(x: -size * 0.16, y: -size * 0.24))
             .frame(width: size, height: size)
     }
 }
@@ -96,6 +97,6 @@ private struct Words: View {
     /// What you said, once Astra is working on it or answering.
     private var label: String {
         if !state.heard.isEmpty { return "“\(state.heard)”" }
-        return state.stage == .listening ? "ASTRA IS LISTENING" : "ASTRA"
+        return state.stage == .listening ? "Astra is listening" : "Astra"
     }
 }

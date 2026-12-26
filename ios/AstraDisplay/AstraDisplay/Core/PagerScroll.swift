@@ -24,11 +24,21 @@ struct PagerScrollView<Content: View>: View {
                 }
         }
         .coordinateSpace(name: "pagerScroll")
+        // Room at the sides for the cards' soft shadows, which would end in a hard edge.
+        .contentMargins(.horizontal, 14, for: .scrollContent)
+        .padding(.horizontal, -14)
         // Clipped, so scrolled cards don't slide over the header and pills.
-        .clipShape(RoundedRectangle(cornerRadius: 22))
+        .clipShape(ListWindow())
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { containerHeight = $0 }
         .onChange(of: edges, initial: true) { appState.scrollEdges[page] = edges }
         // The list went away (e.g. everything ticked off): the page turns freely again.
         .onDisappear { appState.scrollEdges[page] = nil }
+    }
+}
+
+/// Cuts a list off at its top, and lets it run on to the bottom of the screen.
+private struct ListWindow: Shape {
+    func path(in rect: CGRect) -> Path {
+        Path(CGRect(x: rect.minX, y: rect.minY - 4, width: rect.width, height: rect.height + 60))
     }
 }

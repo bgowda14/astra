@@ -25,19 +25,19 @@ struct NotesPage: View {
     private var searching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
-        HStack(alignment: .top, spacing: 24) {
+        HStack(alignment: .top, spacing: Theme.gap) {
             composer.frame(width: 280)
             VStack(alignment: .leading, spacing: 10) {
-                searchField.padding(.top, 36)
-                SectionLabel(text: searching ? "Found" : "Latest notes",
-                             symbol: searching ? "magnifyingglass" : "note.text")
+                searchField
+                SectionLabel(text: searching ? "Found" : "Latest notes", tint: Theme.ink.opacity(0.8))
+                    .padding(.leading, 6)
                 list
             }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.ink)
         .padding(.leading, Theme.pageLeading)
         .padding(.trailing, Theme.pageTrailing)
-        .padding(.vertical, 24)
+        .padding(.vertical, Theme.pageVertical)
         // A tap on empty space puts the keyboard away.
         .contentShape(Rectangle())
         .onTapGesture { focus = nil }
@@ -75,26 +75,33 @@ struct NotesPage: View {
     }
 
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            PageHeader(title: "Notes", subtitle: "Private · your server")
-            GlassCard(cornerRadius: 24, padding: 14) {
-                VStack(alignment: .trailing, spacing: 10) {
-                    TextField("Write a note…", text: $draft, axis: .vertical)
-                        .lineLimit(2, reservesSpace: true)   // Save stays above the keyboard
-                        .font(.system(size: 15))
-                        .focused($focus, equals: .draft)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                    Button("Save", action: save)
-                        .buttonStyle(.glassProminent)
-                        .tint(Theme.blue)
-                        .disabled(draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                }
+        VStack(alignment: .leading, spacing: 10) {
+            // The title makes room while you write, so Save stays above the keyboard.
+            if focus != .draft {
+                PageHeader(title: "Notes", subtitle: "Private · your server")
+                    .transition(.opacity)
             }
+            VStack(alignment: .trailing, spacing: 8) {
+                TextField("Write a note…", text: $draft, axis: .vertical)
+                    .lineLimit(2, reservesSpace: true)   // Save stays above the keyboard
+                    .font(.astra(size: 16))
+                    .focused($focus, equals: .draft)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                let empty = draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                DropletButton(title: "Save", symbol: "arrow.up", height: 36, action: save)
+                    .disabled(empty)
+                    .opacity(empty ? 0.35 : 1)
+            }
+            .padding(12)
+            .background(Theme.inset, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             Text(status)
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(notes.problem == nil ? .white.opacity(0.5) : Theme.amber)
+                .font(.astra(size: 12))
+                .foregroundStyle(notes.problem == nil ? Theme.ink.opacity(0.7) : Theme.alarm)
                 .lineLimit(3)
         }
+        .padding(16)
+        .panel(.paper, radius: 34)
+        .animation(.smooth(duration: 0.3), value: focus)
     }
 
     private var status: String {
@@ -114,7 +121,7 @@ struct NotesPage: View {
 
     private var searchField: some View {
         HStack(spacing: 10) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.white.opacity(0.5))
+            Image(systemName: "magnifyingglass").foregroundStyle(Theme.ink.opacity(0.7))
             TextField("Search notes and past chats", text: $query)
                 .focused($focus, equals: .search)
                 .submitLabel(.search)
@@ -124,16 +131,16 @@ struct NotesPage: View {
                     query = ""
                     focus = nil
                 } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.white.opacity(0.5))
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.ink.opacity(0.7))
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Clear search")
             }
         }
-        .font(.system(size: 14))
+        .font(.astra(size: 14))
         .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .glassEffect(.regular, in: .capsule)
+        .padding(.vertical, 12)
+        .frosted(in: .capsule)
     }
 
     private var list: some View {
@@ -149,7 +156,7 @@ struct NotesPage: View {
                     }
                 } else {
                     ForEach(notes.waiting.reversed()) { note in
-                        NoteCard(symbol: "clock.arrow.circlepath", tint: Theme.amber, text: note.text,
+                        NoteCard(symbol: "clock.arrow.circlepath", tint: Theme.ember, text: note.text,
                                  detail: "Waiting to send") {
                             toDelete = Doomed(text: note.text) { notes.discard(note) }
                         }
@@ -167,9 +174,9 @@ struct NotesPage: View {
 
     private func row(_ item: PrivateNotes.Item) -> some View {
         let (symbol, tint, source) = switch item.kind {
-        case "note": ("note.text", Theme.cyan, "Note")
-        case "memory": ("brain", Theme.magenta, "Astra remembers")
-        default: ("bubble.left.and.bubble.right.fill", Theme.violet, "Conversation")
+        case "note": ("note.text", Theme.rose, "Note")
+        case "memory": ("brain", Theme.coral, "Astra remembers")
+        default: ("bubble.left.and.bubble.right.fill", Theme.plum, "Conversation")
         }
         let when = item.date?.formatted(.dateTime.month().day().hour().minute()) ?? ""
         return NoteCard(symbol: symbol, tint: tint, text: item.text, reply: item.reply,
@@ -184,10 +191,10 @@ struct NotesPage: View {
     }
 
     private func message(_ title: String, _ detail: String) -> some View {
-        GlassCard(cornerRadius: 22, padding: 14) {
+        GlassCard(cornerRadius: 24, padding: 14) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 16, weight: .semibold))
-                Text(detail).font(.system(size: 12)).foregroundStyle(.white.opacity(0.5))
+                Text(title).font(.astra(size: 16, weight: .semibold))
+                Text(detail).font(.astra(size: 12)).foregroundStyle(Theme.ink.opacity(0.7))
             }
         }
     }
@@ -202,7 +209,7 @@ private struct NoteCard: View {
     var onDelete: (() -> Void)?
 
     var body: some View {
-        GlassCard(cornerRadius: 22, padding: 14) {
+        GlassCard(cornerRadius: 24, padding: 14) {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: symbol)
                     .font(.system(size: 13))
@@ -210,18 +217,18 @@ private struct NoteCard: View {
                     .frame(width: 28, height: 28)
                     .background(Circle().fill(tint.opacity(0.15)))
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(text).font(.system(size: 14, weight: .semibold)).lineLimit(6)
+                    Text(text).font(.astra(size: 14, weight: .semibold)).lineLimit(6)
                     if !reply.isEmpty {
-                        Text(reply).font(.system(size: 13)).foregroundStyle(.white.opacity(0.7)).lineLimit(4)
+                        Text(reply).font(.astra(size: 13)).foregroundStyle(Theme.ink.opacity(0.8)).lineLimit(4)
                     }
-                    Text(detail).font(.system(size: 11)).foregroundStyle(.white.opacity(0.45))
+                    Text(detail).font(.astra(size: 11)).foregroundStyle(Theme.ink.opacity(0.7))
                 }
                 Spacer(minLength: 0)
                 if let onDelete {
                     Button(action: onDelete) {
                         Image(systemName: "trash")
                             .font(.system(size: 13))
-                            .foregroundStyle(.white.opacity(0.4))
+                            .foregroundStyle(Theme.ink.opacity(0.7))
                             .frame(width: 34, height: 34)
                             .contentShape(Rectangle())
                     }

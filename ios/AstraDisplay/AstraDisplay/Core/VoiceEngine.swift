@@ -147,6 +147,9 @@ final class VoiceEngine {
             return
         }
         suspended = false
+        #if DEBUG
+        if let clip = UserDefaults.standard.string(forKey: "AstraSpeechClip") { return await rehearse(clip) }
+        #endif
         guard phase == .off, !isStarting else { return }
         isStarting = true
         defer { isStarting = false }
@@ -410,8 +413,59 @@ final class VoiceEngine {
         startSpeaking()
     }
 
+    /// How loud each queued clip is, step by step, and when it starts on the
+    /// player's own clock: the ball moves to the words as they come out.
+    private struct Loudness {
+        let start: Double
+        let steps: [Float]
+    }
+    private static let loudnessStep = 1.0 / 50
+    @ObservationIgnored private var loudness: [Loudness] = []
+
+    /// How loud Astra's own voice is at this moment, 0...1.
+    var speechLevel: Double {
+        guard phase == .speaking else { return 0 }
+        if speaker.isBusy {
+            // The phone's own voice doesn't tell; a speech-like rhythm stands in.
+            let t = Date().timeIntervalSinceReferenceDate
+            return max(0, 0.45 + 0.35 * sin(t * 13) * sin(t * 4.1) + 0.2 * sin(t * 7.3))
+        }
+        guard let now = playerSeconds,
+              let clip = loudness.last(where: { $0.start <= now }) else { return 0 }
+        let i = Int((now - clip.start) / Self.loudnessStep)
+        return i < clip.steps.count ? Double(clip.steps[i]) : 0
+    }
+
+    private var playerSeconds: Double? {
+        guard player.isPlaying, let node = player.lastRenderTime, node.isSampleTimeValid,
+              let time = player.playerTime(forNodeTime: node), time.sampleRate > 0 else { return nil }
+        return max(0, Double(time.sampleTime) / time.sampleRate)
+    }
+
+    private func noteLoudness(of buffer: AVAudioPCMBuffer) {
+        let now = playerSeconds ?? 0
+        // Follows on from the clip before it, if that one is still to be heard.
+        let end = clipsPending > 1 ? loudness.last.map { $0.start + Double($0.steps.count) * Self.loudnessStep } ?? 0 : 0
+        loudness.append(Loudness(start: max(now, end), steps: Self.loudness(of: buffer, step: Self.loudnessStep)))
+        if loudness.count > 40 { loudness.removeFirst() }
+    }
+
+    /// Loudness in short steps. Speech sits around 0.02...0.25 RMS; this
+    /// stretches that over 0...1 so quiet words still show.
+    nonisolated static func loudness(of buffer: AVAudioPCMBuffer, step: Double) -> [Float] {
+        guard let samples = buffer.floatChannelData?[0] else { return [] }
+        let count = Int(buffer.frameLength), size = max(1, Int(buffer.format.sampleRate * step))
+        return stride(from: 0, to: count, by: size).map { from in
+            let to = min(from + size, count)
+            var sum: Float = 0
+            for i in from..<to { sum += samples[i] * samples[i] }
+            return min(1, pow((sum / Float(to - from)).squareRoot() / 0.36, 0.8))
+        }
+    }
+
     private func schedule(_ buffer: AVAudioPCMBuffer) {
         clipsPending += 1
+        noteLoudness(of: buffer)
         let gen = clipGeneration
         Self.schedule(buffer, on: player) { [weak self] in
             Task { @MainActor in self?.clipFinished(gen) }
@@ -423,6 +477,7 @@ final class VoiceEngine {
     private func rescheduleUnplayed() {
         clipGeneration += 1
         clipsPending = 0
+        loudness.removeAll()
         for buffer in unplayed { schedule(buffer) }
     }
 
@@ -430,6 +485,29 @@ final class VoiceEngine {
                                              done: @escaping @Sendable () -> Void) {
         player.scheduleBuffer(buffer, completionCallbackType: .dataPlayedBack) { _ in done() }
     }
+
+    #if DEBUG
+    /// Debug: launch with `-AstraSpeechClip <wav>` to run a clip through the real
+    /// speech player, silently and without the mic, and watch the ball follow it.
+    private func rehearse(_ path: String) async {
+        guard phase == .off, let wav = FileManager.default.contents(atPath: path) else { return }
+        audio.attach(player)
+        audio.connect(player, to: audio.mainMixerNode, format: clipFormat)
+        player.volume = 0
+        do { try audio.start() } catch { return NSLog("rehearse: %@", "\(error)") }
+        replyComplete = false
+        phase = .speaking
+        while !Task.isCancelled {
+            playClip(wav)
+            playClip(wav)      // two in a row: the second must follow on from the first
+            for _ in 0..<130 where clipsPending > 0 {
+                try? await Task.sleep(for: .milliseconds(200))
+                NSLog("rehearse: %.2f s, level %.2f, clips %d", playerSeconds ?? -1, speechLevel, clipsPending)
+            }
+            try? await Task.sleep(for: .seconds(2))
+        }
+    }
+    #endif
 
     private func clipFinished(_ gen: Int) {
         guard gen == clipGeneration else { return }
@@ -444,6 +522,7 @@ final class VoiceEngine {
         clipGeneration += 1
         clipsPending = 0
         unplayed.removeAll()
+        loudness.removeAll()
         player.stop()
     }
 

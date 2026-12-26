@@ -4,15 +4,6 @@ struct AstraPageView: View {
     @Environment(VoiceEngine.self) private var voice
     @Environment(AppState.self) private var appState
 
-    private var orbState: OrbState {
-        switch voice.phase {
-        case .off, .armed: .idle
-        case .listening: .listening
-        case .thinking: .thinking
-        case .speaking: .speaking
-        }
-    }
-
     private var caption: String {
         switch voice.permission {
         case .denied: return "Microphone is off"
@@ -21,7 +12,7 @@ struct AstraPageView: View {
         }
         switch voice.phase {
         case .off: return "Waking up…"
-        case .armed: return "Say “Hey Astra”"
+        case .armed: return "Astra"
         case .listening: return "Listening…"
         case .thinking: return "Thinking…"
         case .speaking: return "Speaking"
@@ -35,68 +26,76 @@ struct AstraPageView: View {
         default: break
         }
         switch voice.phase {
-        case .armed: return "Or tap the orb to talk"
-        case .listening: return "Listening · after Astra answers, say “Astra” again"
-        case .speaking: return "Tap the orb to interrupt"
+        case .armed: return "Say “Hey Astra”, or tap the ball"
+        case .listening: return "After Astra answers, say “Astra” again"
+        case .speaking: return "Tap the ball to interrupt"
         default: return " "
         }
     }
 
+    private var button: (title: String, symbol: String) {
+        switch voice.phase {
+        case .off: ("Waking up…", "sparkle")
+        case .armed: ("Talk to Astra", "mic.fill")
+        case .listening: ("Listening…", "waveform")
+        case .thinking: ("Thinking…", "ellipsis")
+        case .speaking: ("Speaking", "stop.fill")
+        }
+    }
+
     var body: some View {
-        HStack(spacing: 28) {
-            VStack(spacing: 18) {
-                OrbView(state: orbState, level: voice.phase == .listening ? voice.level : voice.level * 0.25)
-                    .frame(width: 280, height: 280)
-                    .contentShape(Circle())
-                    .onTapGesture { voice.tapOrb() }
-                    .sensoryFeedback(.impact(weight: .light), trigger: orbState)
-
-                Text(caption)
-                    .font(.system(size: 20, weight: .light))
-                    .tracking(1)
-                    .foregroundStyle(.white.opacity(0.85))
-                    .contentTransition(.opacity)
-                    .id(caption)
-                    .transition(.blurReplace)
-
+        HStack(spacing: 0) {
+            // The ball itself is drawn behind the pages (see RootView); this is
+            // the spot you tap.
+            VStack(spacing: 8) {
+                Color.clear
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .contentShape(Rectangle())
+                    .onTapGesture { tap() }
+                    .accessibilityElement()
+                    .accessibilityLabel(caption)
+                    .accessibilityAddTraits(.isButton)
+                    .accessibilityAction { tap() }
+                    .sensoryFeedback(.impact(weight: .light), trigger: voice.phase)
                 Group {
                     if voice.permission == .denied {
-                        Button("Open Settings") {
+                        DropletButton(title: "Turn on the microphone", symbol: "chevron.right") {
                             if let url = URL(string: UIApplication.openSettingsURLString) {
                                 UIApplication.shared.open(url)
                             }
                         }
-                        .font(.system(size: 13, weight: .semibold))
-                        .buttonStyle(.glass)
                     } else {
-                        Text(hint)
-                            .font(.system(size: 11, weight: .medium))
-                            .tracking(1.2)
-                            .foregroundStyle(.white.opacity(0.3))
+                        DropletButton(title: button.title, symbol: button.symbol) { tap() }
                     }
                 }
+                Text(hint)
+                    .font(.astra(size: 12, weight: .medium))
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.8)
+                    .contentTransition(.opacity)
+                    .padding(.horizontal, 12)
+                    .frame(height: 26)
+                    .frosted(in: .capsule)
+                    .opacity(hint == " " ? 0 : 1)
             }
             .frame(maxWidth: .infinity)
-            .animation(.smooth(duration: 0.4), value: orbState)
-            .animation(.smooth(duration: 0.4), value: caption)
+            .animation(.smooth(duration: 0.4), value: voice.phase)
 
-            GlassCard(cornerRadius: 32, padding: 18) {
-                VStack(alignment: .leading, spacing: 14) {
-                    HStack {
-                        SectionLabel(text: "Conversation", symbol: "waveform")
-                        Spacer()
-                        if voice.phase != .listening && voice.phase != .off {
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack(spacing: 10) {
+                        VStack(alignment: .leading, spacing: -2) {
+                            Text(caption)
+                                .font(.astra(size: 24)).tracking(-0.7)
+                                .contentTransition(.opacity)
+                                .animation(.smooth(duration: 0.3), value: caption)
+                                .lineLimit(1).minimumScaleFactor(0.8)
                             Text(voice.usingNewRecognizer ? "Apple Speech · new" : "Apple Speech · classic")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.3))
+                                .font(.astra(size: 12))
+                                .foregroundStyle(Theme.ink.opacity(0.7))
                         }
-                        if voice.phase == .listening {
-                            Label("Live", systemImage: "mic.fill")
-                                .font(.system(size: 11, weight: .semibold))
-                                .foregroundStyle(Theme.mint)
-                                .symbolEffect(.pulse)
-                        }
-                        TVRemoteButton(size: 30)
+                        Spacer()
+                        TVRemoteButton(size: 36)
                     }
                     ScrollViewReader { proxy in
                         ScrollView {
@@ -122,13 +121,19 @@ struct AstraPageView: View {
                         .onChange(of: voice.liveText) { proxy.scrollTo("bottom") }
                     }
                 }
-            }
-            .frame(width: 360)
-            .padding(.top, 60)
-            .padding(.bottom, 30)
+                .foregroundStyle(Theme.ink)
+                .padding(18)
+                .frame(width: 340)
+                .panel(.frost, radius: 34)
         }
         .padding(.leading, Theme.pageLeading)
         .padding(.trailing, Theme.pageTrailing)
+        .padding(.vertical, Theme.pageVertical)
+    }
+
+    private func tap() {
+        appState.ballPokes += 1
+        voice.tapOrb()
     }
 }
 
@@ -140,25 +145,19 @@ private struct ChatBubble: View {
         HStack {
             if !line.fromAstra { Spacer(minLength: 40) }
             Text(line.text)
-                .font(.system(size: 15))
-                .foregroundStyle(.white.opacity(live ? 0.55 : (line.fromAstra ? 0.92 : 0.8)))
+                .font(.astra(size: 15))
+                .foregroundStyle(line.fromAstra ? Theme.ink : live ? Theme.ink.opacity(0.7) : Theme.onSolid)
                 .padding(.horizontal, 14)
-                .padding(.vertical, 10)
+                .padding(.vertical, 9)
                 .background {
+                    let bubble = RoundedRectangle(cornerRadius: 20, style: .continuous)
                     if line.fromAstra {
-                        RoundedRectangle(cornerRadius: 18)
-                            .fill(LinearGradient(colors: [Theme.blue.opacity(0.35), Theme.violet.opacity(0.25)],
-                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
-                            .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Theme.cyan.opacity(0.25)))
+                        bubble.fill(Theme.paper.opacity(0.85))
+                    } else if live {
+                        bubble.fill(Theme.paper.opacity(0.35))
+                            .overlay(bubble.strokeBorder(Theme.rose, style: StrokeStyle(lineWidth: 1, dash: [4, 3])))
                     } else {
-                        RoundedRectangle(cornerRadius: 18)
-                            .fill(.white.opacity(live ? 0.05 : 0.08))
-                            .overlay {
-                                if live {
-                                    RoundedRectangle(cornerRadius: 18)
-                                        .strokeBorder(Theme.mint.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
-                                }
-                            }
+                        bubble.fill(Theme.solid)
                     }
                 }
             if line.fromAstra { Spacer(minLength: 40) }

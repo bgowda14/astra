@@ -17,6 +17,58 @@ struct RootView: View {
     /// Left on another page this long with nobody around, it glides back to the clock.
     private static let idleReturn: TimeInterval = 3 * 60
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    // MARK: The ball
+
+    private static let ballFrame: CGFloat = 441
+
+    /// Where the ball rests on a page, in fractions of the screen.
+    private struct Spot: Equatable {
+        var x, y, radius: CGFloat
+    }
+    private func spot(for page: AstraPage) -> Spot {
+        switch page {
+        case .clock: appState.isNight ? Spot(x: 0.76, y: 0.52, radius: 74) : Spot(x: 0.33, y: 0.34, radius: 104)
+        case .astra: Spot(x: 0.265, y: 0.40, radius: 104)
+        case .lights: Spot(x: 0.62, y: 0.60, radius: 96)
+        case .remote: Spot(x: 0.30, y: 0.42, radius: 84)
+        case .calendar: Spot(x: 0.72, y: 0.78, radius: 100)
+        case .priorities: Spot(x: 0.76, y: 0.80, radius: 96)
+        case .notes: Spot(x: 0.24, y: 0.98, radius: 100)
+        case .alerts: Spot(x: 0.78, y: 0.20, radius: 88)
+        }
+    }
+
+    private var mood: BallMood {
+        #if DEBUG
+        if let forced = UserDefaults.standard.string(forKey: "AstraBall").flatMap(BallMood.init) { return forced }
+        #endif
+        return switch voice.phase {
+        case .off, .armed: .idle
+        case .listening: .listening
+        case .thinking: .thinking
+        case .speaking: .speaking
+        }
+    }
+
+    /// Your voice while Astra listens, its own while it talks.
+    private func loudness() -> Double {
+        #if DEBUG
+        if UserDefaults.standard.string(forKey: "AstraBall") != nil {     // a made-up voice, to look at it
+            let t = Date().timeIntervalSinceReferenceDate
+            return mood == .thinking || mood == .idle ? 0 : max(0, sin(t * 9) * sin(t * 2.3)) * (0.6 + 0.4 * sin(t * 1.1))
+        }
+        #endif
+        return switch voice.phase {
+        case .listening: voice.level
+        case .speaking: voice.speechLevel
+        default: 0
+        }
+    }
+
+    // MARK: Pages
+
     private static var pages: [AstraPage] { AstraPage.shown }
     private static var count: Int { pages.count }
     private var page: AstraPage { Self.pages[Self.wrap(position)] }
@@ -24,7 +76,22 @@ struct RootView: View {
 
     var body: some View {
         ZStack {
-            AuroraBackground(isNight: appState.isNight)
+            Backdrop(isNight: appState.isNight, travel: Double(position))
+            // One ball for the whole app: it lives behind the cards and rolls to
+            // a new spot on every page.
+            GeometryReader { geo in
+                let spot = spot(for: page)
+                BallView(mood: mood, isNight: appState.isNight, dim: appState.isNight && page == .clock,
+                         pokes: appState.ballPokes, lively: page == .astra || mood != .idle,
+                         calm: reduceMotion, loudness: loudness)
+                    .frame(width: Self.ballFrame, height: Self.ballFrame)
+                    .scaleEffect(spot.radius * 2 * CGFloat(BallShader.reach) / Self.ballFrame)
+                    .position(x: geo.size.width * spot.x, y: geo.size.height * spot.y)
+                    .animation(.spring(response: 0.9, dampingFraction: 0.68), value: spot)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
 
             GeometryReader { geo in
                 let h = geo.size.height
@@ -72,32 +139,30 @@ struct RootView: View {
 
             HStack {
                 Spacer()
-                PageIndicator(selection: page) { target in
-                    returnPage = nil
-                    go(to: target)
+                VStack(alignment: .trailing, spacing: 8) {
+                    StatusPill()
+                    PageIndicator(selection: page) { target in
+                        returnPage = nil
+                        go(to: target)
+                    }
                 }
             }
             .padding(.trailing, 8)
-            // The dots may overflow while the keyboard is up; otherwise their
+            // The icons may overflow while the keyboard is up; otherwise their
             // fixed height pushes every page off the top.
             .frame(minHeight: 0, maxHeight: .infinity)
 
-            VStack {
-                HStack(spacing: 8) {
-                    TimerChips()
-                    Spacer()
-                    VoicePill()
-                    ConnectionPill()
-                }
-                Spacer()
-            }
-            .padding(.top, 14)
-            .padding(.trailing, 64)
+            // Under the Dynamic Island, where no page has anything.
+            TimerChips()
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .padding(.leading, 6)
+                .padding(.bottom, 24)
+                .ignoresSafeArea()
         }
         .overlay {
             // Night dimming: a soft dark veil on top of everything.
             Color.black
-                .opacity(appState.isNight ? 0.35 : 0)
+                .opacity(appState.isNight ? 0.25 : 0)
                 .allowsHitTesting(false)
                 .ignoresSafeArea()
         }
@@ -134,7 +199,7 @@ struct RootView: View {
             go(to: .notes)
         }
         .onChange(of: position, initial: true) { appState.visiblePage = page }
-        // "Hey Astra" from any page jumps to the orb, then comes back after.
+        // "Hey Astra" from any page jumps to the ball, then comes back after.
         .onChange(of: voice.conversationStarts) {
             guard page != .astra else { return }
             returnPage = page
@@ -195,69 +260,70 @@ struct RootView: View {
     }
 }
 
-/// Vertical glass capsule of page dots on the trailing edge.
+/// Glass capsule of page icons on the trailing edge.
 struct PageIndicator: View {
     let selection: AstraPage
     let onSelect: (AstraPage) -> Void
+    @Namespace private var space
 
     var body: some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 4) {
             ForEach(AstraPage.shown) { p in
                 let active = selection == p
                 Button {
                     onSelect(p)
                 } label: {
                     Image(systemName: p.symbol)
-                        .font(.system(size: active ? 14 : 13, weight: active ? .semibold : .medium))
-                        .foregroundStyle(active ? .black : .white.opacity(0.45))
-                        .frame(width: 30, height: 30)
-                        .contentShape(Rectangle())   // the whole spot, not just the thin symbol
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundStyle(active ? Theme.onSolid : Theme.ink.opacity(0.65))
+                        .frame(width: 32, height: 32)
                         .background {
                             if active {
-                                Circle()
-                                    .fill(Theme.cyan)
-                                    .shadow(color: Theme.cyan.opacity(0.8), radius: 8)
+                                Circle().fill(Theme.solid).matchedGeometryEffect(id: "page", in: space)
                             }
                         }
+                        .contentShape(Rectangle())   // the whole spot, not just the thin symbol
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(p.title)
+                .accessibilityAddTraits(active ? .isSelected : [])
             }
         }
-        .padding(.vertical, 14)
-        .padding(.horizontal, 8)
-        .glassEffect(.regular, in: .capsule)
-        .animation(.smooth, value: selection)
+        .padding(6)
+        .frosted(in: .capsule)
+        .animation(.spring(response: 0.45, dampingFraction: 0.72), value: selection)
     }
 }
 
-/// Running timers, as small countdown chips along the top. Tap one to stop it.
+/// Running timers, stacked in the corner under the Island. Tap one to stop it.
 struct TimerChips: View {
     @Environment(ConnectionManager.self) private var connection
 
     var body: some View {
         if !connection.timers.isEmpty {
-            HStack(spacing: 8) {
+            VStack(alignment: .leading, spacing: 5) {
                 ForEach(connection.timers) { timer in
                     Button { connection.cancelTimer(timer) } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "timer").font(.system(size: 11, weight: .semibold))
+                        VStack(spacing: -1) {
                             if !timer.label.isEmpty {
-                                Text(timer.label).font(.system(size: 12, weight: .medium)).lineLimit(1)
+                                Text(timer.label).font(.astra(size: 10)).lineLimit(1).opacity(0.7)
                             }
                             TimelineView(.periodic(from: .now, by: 1)) { context in
                                 Text(Self.clock(timer.ends.timeIntervalSince(context.date)))
-                                    .font(.system(size: 13, weight: .semibold).monospacedDigit())
+                                    .font(.astra(size: 14, weight: .medium))
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.7)
                             }
                         }
-                        .foregroundStyle(Theme.amber)
-                        .padding(.horizontal, 12).padding(.vertical, 7)
-                        .glassEffect(.regular.interactive(), in: .capsule)
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .frame(width: 62, height: 36)
+                        .background(Theme.coal, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(Squish())
                     .accessibilityLabel("Timer \(timer.label), tap to stop")
                 }
             }
-            .padding(.leading, 20)
         }
     }
 
@@ -268,59 +334,53 @@ struct TimerChips: View {
     }
 }
 
-/// Shows whether Astra is listening for her name.
-struct VoicePill: View {
+/// The microphone, with a dot for the link to home. It opens up to say so when
+/// the link is down, and counts your claps.
+struct StatusPill: View {
     @Environment(VoiceEngine.self) private var voice
-
-    var body: some View {
-        let armed = voice.phase != .off
-        HStack(spacing: 6) {
-            Image(systemName: armed ? "mic.fill" : "mic.slash.fill")
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(voice.phase == .listening ? Theme.mint : (armed ? .white.opacity(0.7) : .white.opacity(0.35)))
-                .symbolEffect(.variableColor.iterative, isActive: voice.phase == .listening)
-            if voice.claps.count > 0 {
-                // Each clap that counts shows up here: 👏 1, 2.
-                Text("👏 \(voice.claps.count)")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.amber)
-                    .contentTransition(.numericText())
-                    .transition(.scale.combined(with: .opacity))
-            }
-        }
-        .frame(minWidth: 30, minHeight: 30)
-        .padding(.horizontal, voice.claps.count > 0 ? 8 : 0)
-        .glassEffect(.regular, in: .capsule)
-        .animation(.smooth(duration: 0.2), value: voice.claps.count)
-        .accessibilityLabel(armed ? "Listening for Hey Astra" : "Microphone off")
-    }
-}
-
-struct ConnectionPill: View {
     @Environment(ConnectionManager.self) private var connection
 
     var body: some View {
-        HStack(spacing: 8) {
-            Circle()
-                .fill(color)
-                .frame(width: 7, height: 7)
-                .shadow(color: color, radius: 4)
-                .symbolEffect(.pulse, isActive: connection.status == .connecting)
-            Text(connection.status.label)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(.white.opacity(0.7))
+        let armed = voice.phase != .off
+        HStack(spacing: 7) {
+            if connection.status != .connected {
+                Text(connection.status.label)
+                    .font(.astra(size: 12, weight: .medium))
+                    .lineLimit(1)
+                    .padding(.leading, 12)
+                    .transition(.opacity)
+            }
+            if voice.claps.count > 0 {
+                // Each clap that counts shows up here: 👏 1, 2.
+                Text("👏 \(voice.claps.count)")
+                    .font(.astra(size: 13, weight: .medium))
+                    .contentTransition(.numericText())
+                    .padding(.leading, 10)
+                    .transition(.scale.combined(with: .opacity))
+            }
+            Image(systemName: armed ? "mic.fill" : "mic.slash.fill")
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(voice.phase == .listening ? Theme.rose : Theme.ink.opacity(armed ? 0.85 : 0.5))
+                .symbolEffect(.variableColor.iterative, isActive: voice.phase == .listening)
+                .frame(width: 44, height: 34)
+                .overlay(alignment: .topTrailing) {
+                    Circle().fill(color).frame(width: 8, height: 8).padding(7)
+                }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 7)
-        .glassEffect(.regular, in: .capsule)
+        .foregroundStyle(Theme.ink)
+        .frosted(in: .capsule)
+        .fixedSize()
+        .animation(.smooth(duration: 0.25), value: voice.claps.count)
         .animation(.smooth, value: connection.status)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(armed ? "Listening for Hey Astra" : "Microphone off"), \(connection.status.label)")
     }
 
     private var color: Color {
         switch connection.status {
-        case .connected: Theme.mint
-        case .connecting: Theme.amber
-        case .disconnected: .white.opacity(0.35)
+        case .connected: Theme.sage
+        case .connecting: Theme.ember
+        case .disconnected: Theme.alarm
         }
     }
 }

@@ -10,19 +10,15 @@ struct AstraCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 10) {
-                Circle()
-                    .fill(Theme.accentGradient)
-                    .overlay(Circle().fill(.black).padding(5))
-                    .overlay(Circle().fill(Theme.accentGradient).padding(8))
-                    .frame(width: 26, height: 26)
+                StillBall().frame(width: 28, height: 28)
                 Text(status)
-                    .font(.system(size: 13, weight: .semibold))
+                    .font(.astra(size: 13, weight: .semibold))
                     .foregroundStyle(.secondary)
                 Spacer()
                 HStack(spacing: 3) {
                     ForEach(Array([0.45, 0.75, 1, 0.65, 0.85].enumerated()), id: \.offset) { _, shape in
                         Capsule()
-                            .fill(Theme.accentGradient)
+                            .fill(Theme.blush)
                             .frame(width: 3.5, height: max(4, 24 * shape * (running ? state.level : 0)))
                     }
                 }
@@ -30,31 +26,31 @@ struct AstraCard: View {
             }
             if !state.heard.isEmpty {
                 Text(state.stage == .listening ? state.heard : "“\(state.heard)”")
-                    .font(.system(size: 14))
+                    .font(.astra(size: 14))
                     .foregroundStyle(.secondary)
                     .lineLimit(3)
             }
             Text(words)
-                .font(.system(size: 20, weight: .semibold))
+                .font(.astra(size: 20, weight: .semibold))
                 .foregroundStyle(state.text.isEmpty ? .secondary : .primary)
                 .lineLimit(7)
                 .frame(maxWidth: .infinity, alignment: .leading)
             if running {
                 Button(intent: StopAstraIntent()) {
                     Label("Stop", systemImage: "stop.fill")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.astra(size: 13, weight: .semibold))
                 }
                 .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
             } else {
                 Button(intent: AskAgainIntent()) {
                     Label("Ask again", systemImage: "mic.fill")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.astra(size: 15, weight: .semibold))
                         .frame(maxWidth: .infinity)
                 }
                 .buttonStyle(.borderedProminent)
                 .buttonBorderShape(.capsule)
-                .tint(Theme.violet)
+                .tint(Color(red: 0.80, green: 0.25, blue: 0.40))
             }
         }
         .padding(18)

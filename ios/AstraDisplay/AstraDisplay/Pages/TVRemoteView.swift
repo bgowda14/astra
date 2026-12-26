@@ -12,12 +12,12 @@ struct TVRemoteButton: View {
         } label: {
             Image(systemName: "appletvremote.gen4")
                 .font(.system(size: size * 0.42, weight: .medium))
-                .foregroundStyle(.white.opacity(0.85))
+                .foregroundStyle(Theme.ink.opacity(0.8))
                 .frame(width: size, height: size)
                 .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
+        .frosted(in: .circle, interactive: true)
         .accessibilityLabel("TV remote")
     }
 }
@@ -26,6 +26,7 @@ struct TVRemoteButton: View {
 /// Done (or a swipe down on the top bar) goes back to where you were.
 struct TVRemoteView: View {
     @Environment(ConnectionManager.self) private var connection
+    @Environment(AppState.self) private var appState
     let onClose: () -> Void
 
     @State private var page: URL?
@@ -43,19 +44,21 @@ struct TVRemoteView: View {
             HStack(spacing: 18) {
                 remote
                     .frame(maxWidth: 480, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: 22))
+                    .background(Theme.coal)
+                    .environment(\.colorScheme, .dark)
+                    .clipShape(RoundedRectangle(cornerRadius: 30, style: .continuous))
                 quickButtons
             }
             .padding(.bottom, 6)
             Text(problem ?? " ")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Theme.amber)
+                .font(.astra(size: 11, weight: .medium))
+                .foregroundStyle(Theme.alarm)
                 .lineLimit(1)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .offset(y: pull)
-        .background(Color.black.ignoresSafeArea())
-        .foregroundStyle(.white)
+        .background { Backdrop(isNight: appState.isNight, travel: 2) }
+        .foregroundStyle(Theme.ink)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .sensoryFeedback(.impact(weight: .light), trigger: presses)
@@ -65,19 +68,12 @@ struct TVRemoteView: View {
     private var header: some View {
         ZStack {
             VStack(spacing: 5) {
-                Capsule().fill(.white.opacity(0.3)).frame(width: 40, height: 5)
+                Capsule().fill(Theme.ink.opacity(0.35)).frame(width: 40, height: 5)
                 SectionLabel(text: "TV remote", symbol: "tv")
             }
             HStack {
                 Spacer()
-                Button(action: onClose) {
-                    Text("Done")
-                        .font(.system(size: 15, weight: .semibold))
-                        .padding(.horizontal, 18).padding(.vertical, 8)
-                        .contentShape(Capsule())
-                }
-                .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .capsule)
+                DropletButton(title: "Done", symbol: "checkmark", height: 36, action: onClose)
             }
             .padding(.horizontal, 16)
         }
@@ -99,7 +95,7 @@ struct TVRemoteView: View {
     @ViewBuilder
     private var remote: some View {
         ZStack {
-            Color.white.opacity(0.04)
+            Color.clear
             // A slow page keeps loading behind the "can't reach" screen and shows if it arrives.
             if let page {
                 RemotePage(url: page, onLoaded: { loaded = true; failed = false },
@@ -111,28 +107,28 @@ struct TVRemoteView: View {
                 VStack(spacing: 12) {
                     Image(systemName: "tv.slash")
                         .font(.system(size: 34, weight: .light))
-                        .foregroundStyle(Theme.amber)
+                        .foregroundStyle(Theme.ember)
                     Text("Can't reach the TV remote")
-                        .font(.system(size: 17, weight: .semibold))
+                        .font(.astra(size: 17, weight: .semibold))
                     Text("Check that the home laptop is on, and that this phone is on the home Wi-Fi or Tailscale.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.6))
+                        .font(.astra(size: 12))
+                        .foregroundStyle(Theme.ink.opacity(0.8))
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: 320)
                     Button {
                         attempt += 1
                     } label: {
                         Text("Retry")
-                            .font(.system(size: 14, weight: .semibold))
+                            .font(.astra(size: 14, weight: .semibold))
                             .padding(.horizontal, 22).padding(.vertical, 10)
                             .contentShape(Capsule())
                     }
                     .buttonStyle(.plain)
-                    .glassEffect(.regular.interactive(), in: .capsule)
+                    .frosted(in: .capsule, interactive: true)
                 }
                 .padding()
             } else if !loaded {
-                ProgressView().tint(.white)
+                ProgressView().tint(Theme.ink)
             }
         }
     }
@@ -155,17 +151,17 @@ struct TVRemoteView: View {
         } label: {
             Group {
                 if pressing == button {
-                    ProgressView().tint(.white)
+                    ProgressView().tint(Theme.ink)
                 } else {
                     Image(systemName: button.symbol).font(.system(size: 20, weight: .medium))
                 }
             }
-            .foregroundStyle(button == .power ? Theme.nightRed : .white)
+            .foregroundStyle(button == .power ? Theme.alarm : Theme.ink)
             .frame(width: 62, height: 62)
             .contentShape(Circle())
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .circle)
+        .frosted(in: .circle, interactive: true)
         .accessibilityLabel(button.label)
     }
 

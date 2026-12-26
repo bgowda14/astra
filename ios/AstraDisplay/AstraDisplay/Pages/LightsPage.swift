@@ -4,35 +4,35 @@ struct LightsPage: View {
     @Environment(LightsStore.self) private var lights
 
     var body: some View {
-        HStack(alignment: .top, spacing: 28) {
-            VStack(alignment: .leading, spacing: 14) {
+        HStack(spacing: Theme.gap) {
+            VStack(alignment: .leading, spacing: 8) {
                 PageHeader(title: "Lights", subtitle: subtitle)
                 ColorWheel()
-                    .frame(width: 208, height: 208)
-                    .frame(width: 236)
-                    .padding(.leading, 18)
+                    .frame(width: 196, height: 196)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 TargetPicker()
-                    .frame(width: 236)
-                    .padding(.leading, 18)
             }
+            .padding(16)
+            .frame(width: 272)
+            .frame(maxHeight: .infinity)
+            .panel(.paper, radius: 34)
 
-            VStack(spacing: 12) {
+            VStack(spacing: Theme.gap) {
                 ControlBar()
-                    .padding(.top, 50)
-                HStack(spacing: 12) {
+                HStack(spacing: Theme.gap) {
                     ForEach(lights.bulbs) { bulb in
                         BulbCard(bulb: bulb)
                     }
                 }
+                .frame(maxHeight: .infinity)
                 BrightnessCard()
                 MoodRow()
             }
-            .frame(width: 330)
         }
         .padding(.leading, Theme.pageLeading)
         .padding(.trailing, Theme.pageTrailing)
-        .padding(.vertical, 24)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .padding(.vertical, Theme.pageVertical)
+        .foregroundStyle(Theme.ink)
         .animation(.smooth(duration: 0.35), value: lights.bulbs)
         .animation(.smooth(duration: 0.35), value: lights.linked)
     }
@@ -64,23 +64,12 @@ private struct TargetPicker: View {
             }
         }
         .padding(4)
-        .glassEffect(.regular, in: .capsule)
+        .background(Theme.inset, in: .capsule)
     }
 
     private func choice(_ name: String, chosen: Bool, pick: @escaping () -> Void) -> some View {
-        Button(action: pick) {
-            Text(name)
-                .font(.system(size: 13, weight: .semibold))
-                .lineLimit(1)
-                .foregroundStyle(chosen ? .black : .white.opacity(0.7))
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 7)
-                .background(Capsule().fill(chosen ? AnyShapeStyle(.white) : AnyShapeStyle(.clear)))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Change \(name)")
-        .accessibilityAddTraits(chosen ? .isSelected : [])
+        Choice(title: name, chosen: chosen, height: 32, pick: pick)
+            .accessibilityLabel("Change \(name)")
     }
 }
 
@@ -103,8 +92,8 @@ private struct ColorWheel: View {
                 // Glow behind the wheel in the current color.
                 Circle()
                     .fill(bulb.color.opacity(lights.anyOn ? 0.55 : 0))
-                    .blur(radius: 40)
-                    .scaleEffect(1.05)
+                    .blur(radius: 22)
+                    .scaleEffect(1.02)
 
                 Circle()
                     .fill(AngularGradient(
@@ -152,32 +141,18 @@ private struct ControlBar: View {
     @Environment(LightsStore.self) private var lights
 
     var body: some View {
-        HStack(spacing: 8) {
-            pill(lights.anyOn ? "All off" : "All on", symbol: "power", lit: lights.anyOn, tint: Theme.amber) {
+        HStack(spacing: 4) {
+            Choice(title: lights.anyOn ? "All off" : "All on", symbol: "power", chosen: lights.anyOn, size: 14, height: 40) {
                 lights.setAll(!lights.anyOn)
             }
             .sensoryFeedback(.impact, trigger: lights.anyOn)
-            pill(lights.allSyncing ? "Stop sync" : "Sync all to TV", symbol: "tv", lit: lights.allSyncing, tint: Theme.cyan) {
+            Choice(title: lights.allSyncing ? "Stop sync" : "Sync all to TV", symbol: "tv", chosen: lights.allSyncing, size: 14, height: 40) {
                 lights.setSync(nil, !lights.allSyncing)
             }
             .sensoryFeedback(.impact, trigger: lights.allSyncing)
         }
-        .padding(6)
-        .glassEffect(.regular, in: .capsule)
-    }
-
-    private func pill(_ title: String, symbol: String, lit: Bool, tint: Color, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(title, systemImage: symbol)
-                .font(.system(size: 14, weight: .semibold))
-                .lineLimit(1)
-                .foregroundStyle(lit ? .black : .white)
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 10)
-                .background(Capsule().fill(lit ? AnyShapeStyle(tint) : AnyShapeStyle(.white.opacity(0.1))))
-                .contentShape(Capsule())
-        }
-        .buttonStyle(.plain)
+        .padding(5)
+        .frosted(in: .capsule)
     }
 }
 
@@ -186,33 +161,32 @@ private struct BulbCard: View {
     @Environment(LightsStore.self) private var lights
     let bulb: Bulb
 
-    private var glow: Color { bulb.syncing ? Theme.cyan : bulb.color }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 0) {
             Image(systemName: bulb.lit ? "lightbulb.fill" : "lightbulb")
-                .font(.system(size: 22))
-                .foregroundStyle(bulb.lit ? glow : .white.opacity(0.35))
-                .shadow(color: bulb.lit ? glow : .clear, radius: 10)
+                .font(.system(size: 17, weight: .medium))
+                .foregroundStyle(bulb.lit ? AnyShapeStyle(.black.opacity(0.75)) : AnyShapeStyle(Theme.ink.opacity(0.7)))
                 .contentTransition(.symbolEffect(.replace))
-                .frame(height: 30)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(bulb.name).font(.system(size: 15, weight: .semibold)).lineLimit(1)
-                Text(bulb.syncing ? "Synced to TV" : bulb.isOn ? "\(Int(bulb.brightness * 100))%" : "Off")
-                    .font(.system(size: 12))
-                    .monospacedDigit()
-                    .foregroundStyle(.white.opacity(0.5))
-                    .contentTransition(.numericText())
-            }
+                .frame(width: 38, height: 38)
+                .background {
+                    // The badge glows in the bulb's own colour.
+                    Circle().fill(bulb.lit ? AnyShapeStyle(bulb.syncing ? AnyShapeStyle(Theme.blush) : AnyShapeStyle(bulb.color))
+                                           : AnyShapeStyle(Theme.paper))
+                        .shadow(color: bulb.lit ? bulb.color.opacity(0.9) : .clear, radius: 14)
+                }
+            Spacer(minLength: 4)
+            Text(bulb.name).font(.astra(size: 22)).tracking(-0.6).lineLimit(1)
+            Text(bulb.syncing ? "Synced to TV" : bulb.isOn ? "\(Int(bulb.brightness * 100))%" : "Off")
+                .font(.astra(size: 13))
+                .foregroundStyle(Theme.ink.opacity(0.72))
+                .contentTransition(.numericText())
         }
+        .foregroundStyle(Theme.ink)
         .padding(14)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: 24)
-                .fill(glow.opacity(bulb.lit ? 0.18 * bulb.brightness + 0.08 : 0))
-        }
-        .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 24))
-        .contentShape(RoundedRectangle(cornerRadius: 24))
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        // On is a black card, off is glass.
+        .panel(bulb.lit ? .coal : .frost)
+        .contentShape(RoundedRectangle(cornerRadius: 28))
         // A tap, not a Button: a Button also fires when a page swipe starts and ends on it.
         .onTapGesture { lights.toggle(bulb.id) }
         .accessibilityElement(children: .ignore)
@@ -225,15 +199,16 @@ private struct BulbCard: View {
                 lights.setSync(bulb.id, !bulb.syncing)
             } label: {
                 Label("Sync", systemImage: "tv")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(bulb.syncing ? .black : .white.opacity(0.8))
+                    .font(.astra(size: 12, weight: .semibold))
+                    .foregroundStyle(bulb.syncing ? .white : bulb.lit ? .white.opacity(0.9) : Theme.ink)
                     .padding(.horizontal, 11).padding(.vertical, 8)
-                    .background(Capsule().fill(bulb.syncing ? AnyShapeStyle(Theme.cyan) : AnyShapeStyle(.white.opacity(0.12))))
+                    .background(Capsule().fill(bulb.syncing ? AnyShapeStyle(Color(red: 0.80, green: 0.25, blue: 0.40))
+                                              : bulb.lit ? AnyShapeStyle(.white.opacity(0.16)) : AnyShapeStyle(Theme.paper)))
                     .padding(8)                       // easier to hit than it looks
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .padding(4)
+            .padding(5)
             .sensoryFeedback(.selection, trigger: bulb.syncing)
             .accessibilityLabel("Sync \(bulb.name) with the TV, \(bulb.syncing ? "on" : "off")")
         }
@@ -247,14 +222,14 @@ private struct BrightnessCard: View {
         let binding = Binding(get: { lights.active.brightness },
                               set: { lights.setBrightness($0) })
         HStack(spacing: 12) {
-            Image(systemName: "sun.min.fill").foregroundStyle(.white.opacity(0.5))
+            Image(systemName: "sun.min.fill").foregroundStyle(Theme.ink.opacity(0.7))
             Slider(value: binding, in: 0.05...1)
-                .tint(lights.active.color)
-            Image(systemName: "sun.max.fill").foregroundStyle(.white.opacity(0.8))
+                .tint(Theme.rose)
+            Image(systemName: "sun.max.fill").foregroundStyle(Theme.ink.opacity(0.8))
         }
         .font(.system(size: 14))
-        .padding(.horizontal, 16).padding(.vertical, 10)
-        .glassEffect(.regular, in: .capsule)
+        .padding(.horizontal, 18).padding(.vertical, 8)
+        .frosted(in: .capsule)
     }
 }
 
@@ -270,15 +245,17 @@ private struct MoodRow: View {
                 } label: {
                     VStack(spacing: 4) {
                         Image(systemName: mood.symbol)
-                            .font(.system(size: 15))
-                            .foregroundStyle(Color(hue: h, saturation: max(s, 0.35), brightness: 1))
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.black.opacity(0.7))
+                            .frame(width: 28, height: 28)
+                            .background(Circle().fill(Color(hue: h, saturation: max(s * 0.75, 0.3), brightness: 1)))
                         Text(mood.rawValue)
-                            .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(.white.opacity(0.75))
+                            .font(.astra(size: 11, weight: .medium))
+                            .foregroundStyle(Theme.ink.opacity(0.8))
                     }
                     .frame(maxWidth: .infinity)
                     .padding(.vertical, 8)
-                    .glassEffect(.regular.interactive(), in: .rect(cornerRadius: 16))
+                    .frosted(in: RoundedRectangle(cornerRadius: 22, style: .continuous), interactive: true)
                 }
                 .buttonStyle(.plain)
             }

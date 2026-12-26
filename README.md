@@ -28,7 +28,7 @@ play something on the TV, set a reminder or tell you what your day looks like.
 ```
  iPhone app (SwiftUI)  ── WebSocket over Tailscale ──▶  astra-core (Python, FastAPI)
    speech to text on the phone                            language models and tools
-   orb, pages, Live Activity                              SQLite memory + local embeddings
+   ball, pages, Live Activity                              SQLite memory + local embeddings
                                                           lights · TV · calendar · email
  Tapo camera ──▶ Frigate (person and cat detection) ──MQTT──▶ alerts through ntfy
 ```

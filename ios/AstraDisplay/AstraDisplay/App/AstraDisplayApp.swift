@@ -15,7 +15,8 @@ struct AstraDisplayApp: App {
                 .environment(connection)
                 .environment(lights)
                 .environment(voice)
-                .preferredColorScheme(.dark)
+                .preferredColorScheme(appState.isNight ? .dark : .light)
+                .tint(Theme.rose)
                 .statusBarHidden()
                 .persistentSystemOverlays(.hidden)
                 .onAppear {

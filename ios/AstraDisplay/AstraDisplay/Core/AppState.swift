@@ -66,6 +66,9 @@ final class AppState {
     /// Someone is writing a note: don't drift back to the clock.
     var isWriting = false
 
+    /// Counts taps on the ball, which ripple across it.
+    var ballPokes = 0
+
     /// The TV remote is open over the pages.
     var showTVRemote = false
 

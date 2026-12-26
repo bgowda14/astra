@@ -30,21 +30,22 @@ struct LiveCameraView: View {
 
             HStack(spacing: 10) {
                 Label("LIVE", systemImage: "dot.radiowaves.left.and.right")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(playerStatus == "playing" ? .red : .white.opacity(0.4))
+                    .font(.astra(size: 12, weight: .bold))
+                    .foregroundStyle(playerStatus == "playing" ? .red : Theme.ink.opacity(0.7))
                     .padding(.horizontal, 12).padding(.vertical, 8)
-                    .glassEffect(.regular, in: .capsule)
+                    .frosted(in: .capsule)
                 Button(action: onClose) {
                     Image(systemName: "xmark")
                         .font(.system(size: 15, weight: .semibold))
                         .frame(width: 40, height: 40)
                 }
                 .buttonStyle(.plain)
-                .glassEffect(.regular.interactive(), in: .circle)
+                .frosted(in: .circle, interactive: true)
                 .accessibilityLabel("Close live view")
             }
             .padding(20)
         }
+        .environment(\.colorScheme, .dark)
         .statusBarHidden()
         .persistentSystemOverlays(.hidden)
         .task(id: attempt) {
@@ -59,20 +60,20 @@ struct LiveCameraView: View {
         VStack(spacing: 12) {
             if let problem = problem(camera: camera) {
                 Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.system(size: 28)).foregroundStyle(Theme.amber)
+                    .font(.system(size: 28)).foregroundStyle(Theme.ember)
                 Text("Couldn't open the camera")
-                    .font(.system(size: 15, weight: .semibold))
+                    .font(.astra(size: 15, weight: .semibold))
                 Text(problem)
-                    .font(.system(size: 12)).foregroundStyle(.white.opacity(0.6))
+                    .font(.astra(size: 12)).foregroundStyle(Theme.ink.opacity(0.8))
                     .multilineTextAlignment(.center).frame(maxWidth: 420)
                 retryButton
             } else {
-                ProgressView().tint(.white)
+                ProgressView().tint(Theme.ink)
                 Text(waitingText(open: open))
-                    .font(.system(size: 15, weight: .medium))
+                    .font(.astra(size: 15, weight: .medium))
             }
         }
-        .foregroundStyle(.white)
+        .foregroundStyle(Theme.ink)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
@@ -99,11 +100,11 @@ struct LiveCameraView: View {
             attempt += 1
         } label: {
             Text("Try again")
-                .font(.system(size: 14, weight: .semibold))
+                .font(.astra(size: 14, weight: .semibold))
                 .padding(.horizontal, 18).padding(.vertical, 10)
         }
         .buttonStyle(.plain)
-        .glassEffect(.regular.interactive(), in: .capsule)
+        .frosted(in: .capsule, interactive: true)
         .padding(.top, 4)
     }
 }

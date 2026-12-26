@@ -9,40 +9,47 @@ struct PrioritiesPage: View {
         let todos = connection.todos
         let fromInstinct = todos.filter(\.fromInstinct)
         let fromAstra = todos.filter { !$0.fromInstinct }
-        HStack(alignment: .top, spacing: 24) {
-            VStack(alignment: .leading, spacing: 16) {
-                PageHeader(title: "Priorities", subtitle: "Work Gmail · Read only")
-                GlassCard(cornerRadius: 26, padding: 18) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            Text("\(todos.count)")
-                                .font(.system(size: 54, weight: .thin))
-                                .contentTransition(.numericText())
-                            Text(todos.count == 1 ? "thing needs you" : "things need you")
-                                .font(.system(size: 15, weight: .medium))
-                                .foregroundStyle(.white.opacity(0.6))
-                        }
-                        SourceLine(symbol: "sparkles", tint: Theme.magenta, title: "Instinct's list",
-                                   detail: fromInstinct.isEmpty ? "No to-do email in the last day" : "\(fromInstinct.count) from today's email")
-                        SourceLine(symbol: "envelope.open.fill", tint: Theme.cyan, title: "Astra's screening",
-                                   detail: fromAstra.isEmpty ? "Nothing else needs a reply" : "\(fromAstra.count) spotted in your inbox")
-                        SourceLine(symbol: "waveform", tint: Theme.violet, title: "Ask",
-                                   detail: "“Astra, what do I need to do?”")
-                    }
+        HStack(alignment: .top, spacing: Theme.gap) {
+            VStack(alignment: .leading, spacing: 12) {
+                PageHeader(title: "Priorities", subtitle: "Work Gmail · read only")
+                Spacer(minLength: 0)
+                HStack(alignment: .lastTextBaseline, spacing: 8) {
+                    Text("\(todos.count)")
+                        .font(.astra(size: 84, weight: .light)).tracking(-4)
+                        .contentTransition(.numericText())
+                    Text(todos.count == 1 ? "thing\nneeds you" : "things\nneed you")
+                        .font(.astra(size: 15))
+                        .foregroundStyle(Theme.ink.opacity(0.7))
                 }
-                .frame(width: 300)
-                .animation(.smooth, value: todos.count)
+                .frame(height: 78)
+                VStack(alignment: .leading, spacing: 10) {
+                    SourceLine(symbol: "sparkles", tint: Theme.coral, title: "Instinct's list",
+                               detail: fromInstinct.isEmpty ? "No to-do email in the last day" : "\(fromInstinct.count) from today's email")
+                    SourceLine(symbol: "envelope.open.fill", tint: Theme.rose, title: "Astra's screening",
+                               detail: fromAstra.isEmpty ? "Nothing else needs a reply" : "\(fromAstra.count) spotted in your inbox")
+                    SourceLine(symbol: "waveform", tint: Theme.plum, title: "Ask",
+                               detail: "“Astra, what do I need to do?”")
+                }
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Theme.inset, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
             }
+            .foregroundStyle(Theme.ink)
+            .padding(16)
+            .frame(width: 280)
+            .frame(maxHeight: .infinity)
+            .panel(.paper, radius: 34)
+            .animation(.smooth, value: todos.count)
 
             VStack(alignment: .leading, spacing: 10) {
-                SectionLabel(text: "To do", symbol: "checklist")
-                    .padding(.top, 50)
+                SectionLabel(text: "To do", tint: Theme.ink.opacity(0.8))
+                    .padding(.leading, 6).padding(.top, 4)
                 if todos.isEmpty {
-                    GlassCard(cornerRadius: 22, padding: 14) {
+                    GlassCard(cornerRadius: 24, padding: 14) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("All clear").font(.system(size: 16, weight: .semibold))
+                            Text("All clear").font(.astra(size: 16, weight: .semibold))
                             Text("Nothing in your work Gmail needs you right now")
-                                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.5))
+                                .font(.astra(size: 12)).foregroundStyle(Theme.ink.opacity(0.7))
                         }
                     }
                 } else {
@@ -62,7 +69,7 @@ struct PrioritiesPage: View {
         }
         .padding(.leading, Theme.pageLeading)
         .padding(.trailing, Theme.pageTrailing)
-        .padding(.vertical, 24)
+        .padding(.vertical, Theme.pageVertical)
     }
 }
 
@@ -71,8 +78,8 @@ private struct TodoRow: View {
     let onDone: () -> Void
 
     var body: some View {
-        let tint = todo.fromInstinct ? Theme.magenta : Theme.cyan
-        GlassCard(cornerRadius: 22, padding: 14) {
+        let tint = todo.fromInstinct ? Theme.coral : Theme.rose
+        GlassCard(cornerRadius: 24, padding: 14) {
             HStack(spacing: 14) {
                 Button(action: onDone) {
                     Image(systemName: "circle")
@@ -86,11 +93,11 @@ private struct TodoRow: View {
                 .accessibilityLabel("Mark done")
                 VStack(alignment: .leading, spacing: 3) {
                     Text(todo.text)
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.astra(size: 15, weight: .semibold))
                         .lineLimit(3)
                     Text(detail)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white.opacity(0.5))
+                        .font(.astra(size: 12))
+                        .foregroundStyle(Theme.ink.opacity(0.7))
                         .lineLimit(1)
                 }
                 Spacer(minLength: 0)
@@ -124,8 +131,8 @@ private struct SourceLine: View {
                 .frame(width: 28, height: 28)
                 .background(Circle().fill(tint.opacity(0.15)))
             VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 13, weight: .semibold))
-                Text(detail).font(.system(size: 11)).foregroundStyle(.white.opacity(0.45))
+                Text(title).font(.astra(size: 13, weight: .semibold))
+                Text(detail).font(.astra(size: 11)).foregroundStyle(Theme.ink.opacity(0.7))
             }
         }
     }

@@ -6,30 +6,40 @@ struct CalendarPage: View {
 
     var body: some View {
         let live = connection.events.filter { !$0.isOver }
-        HStack(alignment: .top, spacing: 24) {
-            VStack(alignment: .leading, spacing: 16) {
-                PageHeader(title: Date().formatted(.dateTime.month(.wide).year()), subtitle: "Calendar")
-                GlassCard(cornerRadius: 30, padding: 18) {
-                    MonthGrid(busyDays: Set(connection.events.map { Calendar.current.startOfDay(for: $0.start) }))
+        HStack(alignment: .top, spacing: Theme.gap) {
+            VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: -12) {
+                    Text(Date().formatted(.dateTime.month(.abbreviated)))
+                        .font(.astra(size: 52)).tracking(-2.5)
+                    Text(Date().formatted(.dateTime.year()))
+                        .font(.astra(size: 34)).tracking(-1.5)
+                        .foregroundStyle(Theme.ink.opacity(0.42))
                 }
-                .frame(width: 330)
+                Spacer(minLength: 0)
+                MonthGrid(busyDays: Set(connection.events.map { Calendar.current.startOfDay(for: $0.start) }))
             }
+            .foregroundStyle(Theme.ink)
+            .padding(.horizontal, 16).padding(.vertical, 14)
+            .frame(width: 300)
+            .frame(maxHeight: .infinity)
+            .background(alignment: .topTrailing) { FrostedSun(size: 66).frame(height: 88).padding(8) }
+            .panel(.paper, radius: 34)
 
-            VStack(alignment: .leading, spacing: 12) {
-                SectionLabel(text: "Coming up", symbol: "sun.horizon.fill")
-                    .padding(.top, 50)
+            VStack(alignment: .leading, spacing: 10) {
+                SectionLabel(text: "Coming up", tint: Theme.ink.opacity(0.8))
+                    .padding(.leading, 6).padding(.top, 4)
                 if live.isEmpty {
                     GlassCard(cornerRadius: 22, padding: 14) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Nothing scheduled").font(.system(size: 16, weight: .semibold))
+                            Text("Nothing scheduled").font(.astra(size: 16, weight: .semibold))
                             Text("Your Apple Calendar · next 7 days")
-                                .font(.system(size: 12)).foregroundStyle(.white.opacity(0.5))
+                                .font(.astra(size: 12)).foregroundStyle(Theme.ink.opacity(0.7))
                         }
                     }
                 } else {
                     PagerScrollView(page: .calendar) {
                         VStack(alignment: .leading, spacing: 10) {
-                            ForEach(live) { event in EventRow(event: event) }
+                            ForEach(live) { event in EventRow(event: event, first: event.id == live.first?.id) }
                         }
                         .padding(.bottom, 20)
                     }
@@ -38,33 +48,36 @@ struct CalendarPage: View {
         }
         .padding(.leading, Theme.pageLeading)
         .padding(.trailing, Theme.pageTrailing)
-        .padding(.vertical, 24)
+        .padding(.vertical, Theme.pageVertical)
     }
 }
 
 private struct EventRow: View {
     let event: ConnectionManager.CalendarEvent
+    /// The next one up gets the black card.
+    var first = false
 
     var body: some View {
         let today = Calendar.current.isDateInToday(event.start)
+        // On the black card the colours need their night versions, which it brings itself.
         let highlighted = AstraConfig.highlightWord.map { event.title.localizedCaseInsensitiveContains($0) } ?? false
-        let tint = highlighted ? Theme.magenta
-            : today ? Theme.cyan : Theme.violet
-        GlassCard(cornerRadius: 22, padding: 14) {
+        let tint = highlighted ? Theme.coral
+            : today ? Theme.rose : Theme.plum
+        GlassCard(style: first ? .coal : .frost, cornerRadius: 24, padding: 14) {
             HStack(spacing: 14) {
-                Capsule().fill(tint.gradient).frame(width: 4, height: 38)
+                Capsule().fill(tint).frame(width: 4, height: 38)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(event.title).font(.system(size: 16, weight: .semibold)).lineLimit(2)
+                    Text(event.title).font(.astra(size: 16, weight: .semibold)).lineLimit(2)
                     Text([event.location, event.calendar].filter { !$0.isEmpty }.joined(separator: " · "))
-                        .font(.system(size: 12)).foregroundStyle(.white.opacity(0.5)).lineLimit(1)
+                        .font(.astra(size: 12)).foregroundStyle(Theme.ink.opacity(0.7)).lineLimit(1)
                 }
                 Spacer()
                 VStack(alignment: .trailing, spacing: 2) {
                     Text(day)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.white.opacity(0.55))
+                        .font(.astra(size: 12, weight: .medium))
+                        .foregroundStyle(Theme.ink.opacity(0.7))
                     Text(event.allDay ? "All day" : event.start.formatted(date: .omitted, time: .shortened))
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(.astra(size: 13, weight: .semibold))
                         .foregroundStyle(tint)
                 }
             }
@@ -92,36 +105,36 @@ private struct MonthGrid: View {
         let symbols = rotated(cal.veryShortStandaloneWeekdaySymbols, by: cal.firstWeekday - 1)
         let cells: [Int?] = Array(repeating: nil, count: offset) + (1...days).map { $0 }
 
-        VStack(spacing: 8) {
-            HStack {
+        VStack(spacing: 4) {
+            HStack(spacing: 2) {
                 ForEach(Array(symbols.enumerated()), id: \.offset) { _, s in
                     Text(s)
-                        .font(.system(size: 11, weight: .semibold))
-                        .foregroundStyle(.white.opacity(0.4))
+                        .font(.astra(size: 11, weight: .semibold))
+                        .foregroundStyle(Theme.ink.opacity(0.7))
                         .frame(maxWidth: .infinity)
                 }
             }
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 7), spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: 7), spacing: 1) {
                 ForEach(Array(cells.enumerated()), id: \.offset) { _, day in
                     if let day {
                         let date = cal.date(byAdding: .day, value: day - 1, to: first)!
                         Text("\(day)")
-                            .font(.system(size: 14, weight: day == today ? .bold : .regular))
+                            .font(.astra(size: 14, weight: day == today ? .bold : .regular))
                             .monospacedDigit()
-                            .foregroundStyle(day == today ? .black : .white.opacity(day < today ? 0.35 : 0.85))
-                            .frame(width: 30, height: 30)
+                            .foregroundStyle(day == today ? .white : Theme.ink.opacity(day < today ? 0.45 : 0.9))
+                            .frame(width: 31, height: 31)
                             .background {
                                 if day == today {
-                                    Circle().fill(Theme.cyan).shadow(color: Theme.cyan.opacity(0.7), radius: 8)
+                                    Circle().fill(Color(red: 0.86, green: 0.29, blue: 0.41))
                                 }
                             }
                             .overlay(alignment: .bottom) {
                                 if busyDays.contains(date) && day != today {
-                                    Circle().fill(Theme.violet).frame(width: 4, height: 4).offset(y: 2)
+                                    Circle().fill(Theme.rose).frame(width: 4, height: 4).offset(y: -2)
                                 }
                             }
                     } else {
-                        Color.clear.frame(height: 30)
+                        Color.clear.frame(height: 31)
                     }
                 }
             }
