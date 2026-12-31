@@ -1,0 +1,145 @@
+"""The food diary: shared with the ASTRA Health app, and changed by voice."""
+
+import time
+import uuid
+from datetime import datetime, timedelta
+
+import pytest
+from fastapi.testclient import TestClient
+
+from astra_core import config, food, main, private, safety
+from astra_core.memory import Brain
+
+from .test_agent import FakeEmbedder
+
+PARATHA = {"calories": 260, "protein": 5, "carbs": 36, "fat": 10}
+
+
+@pytest.fixture
+def brain(tmp_path, monkeypatch):
+    brain = Brain(tmp_path, FakeEmbedder())
+    monkeypatch.setattr(main, "brain", brain)
+    monkeypatch.setattr(private, "brain_source", lambda: brain)
+    monkeypatch.setattr(config, "PERSONAL_DEVICES", {"testclient"})
+    main.current_speaker.set("sir")
+    return brain
+
+
+@pytest.fixture
+def phone(brain):
+    client = TestClient(main.app)   # no "with": the server's background jobs stay off
+    return lambda since, *changes: client.post("/me/food/sync", json={"since": since, "changes": changes}).json()
+
+
+def change(kind="entry", id=None, updated=None, deleted=False, **data):
+    data = data or {"name": "Paratha", "at": time.time(), "count": 1, **PARATHA}
+    return {"kind": kind, "id": id or str(uuid.uuid4()), "updated": updated or time.time(), "deleted": deleted, "data": data}
+
+
+# --- the app -----------------------------------------------------------------
+
+def test_app_and_astra_see_each_others_changes(phone, brain):
+    diary = food.Diary(brain)
+    mine = change()
+    first = phone(0, mine)
+    assert [c["id"] for c in first["changes"]] == [mine["id"]]
+    added = diary.add({"name": "Samosa", "calories": 250})
+    diary.set_goals({"protein": 150})
+    second = phone(first["rev"])
+    assert {c["kind"]: c["data"] for c in second["changes"]}["goals"]["protein"] == 150
+    assert added["id"] in [c["id"] for c in second["changes"]]
+    assert phone(second["rev"])["changes"] == []
+    diary.remove(mine["id"])
+    assert [(c["id"], c["deleted"]) for c in phone(second["rev"])["changes"]] == [(mine["id"], True)]
+
+
+def test_the_later_change_wins_and_resending_is_harmless(phone, brain):
+    diary = food.Diary(brain)
+    mine = change(updated=time.time() - 100)
+    rev = phone(0, mine)["rev"]
+    assert phone(0, mine)["rev"] == rev                         # the first answer got lost
+    diary.change(mine["id"], {"count": 3})
+    older = {**mine, "updated": time.time() - 50, "data": {**mine["data"], "count": 2}}
+    assert phone(rev, older)["changes"][0]["data"]["count"] == 3
+    newer = {**mine, "updated": time.time(), "data": {**mine["data"], "count": 2}}
+    assert phone(rev, newer)["changes"][0]["data"]["count"] == 2
+
+
+def test_an_older_backup_asks_the_app_for_everything(phone):
+    assert phone(7, change())["reset"] is True
+
+
+def test_odd_numbers_and_records_are_made_safe(phone, brain):
+    bad = change(name="  ", at="soon", count=-2, calories="lots", protein=1e300, carbs=None, fat=3)
+    got = phone(0, bad, change(kind="secrets"), change(id="../x"), "nonsense")["changes"]
+    assert len(got) == 1
+    data = got[0]["data"]
+    assert (data["name"], data["count"], data["calories"], data["protein"], data["fat"]) == ("Food", 0, 0, food.MOST, 3)
+
+
+def test_only_my_own_devices(brain, monkeypatch):
+    client = TestClient(main.app)
+    assert client.post("/me/food/sync", json={"since": 0}).status_code == 400
+    assert client.post("/me/food/sync", content="{}", headers={"content-type": "text/plain"}).status_code == 415
+    monkeypatch.setattr(config, "PERSONAL_DEVICES", {"100.64.0.1"})
+    assert client.post("/me/food/sync", json={"since": 0, "changes": []}).status_code == 403
+
+
+# --- by voice ------------------------------------------------------------------
+
+@pytest.mark.asyncio
+async def test_log_uses_my_foods_unless_they_gave_numbers(phone, brain):
+    phone(0, change("food", name="Protein shake", calories=200, protein=30, carbs=8, fat=4))
+    guess = {"calories": 350, "protein": 20, "carbs": 30, "fat": 10}
+    out = await main.tool_log_food({"name": "protein shakes", "servings": 2, **guess})
+    assert out["numbers_from"] == "saved in My Foods" and out["added"]["total"].startswith("400 kcal, 60 g protein")
+    out = await main.tool_log_food({"name": "protein shake", **guess, "they_gave_numbers": True})
+    assert out["added"]["total"].startswith("350 kcal")
+    out = await main.tool_log_food({"name": "samosa", **guess})
+    assert out["numbers_from"] == "your estimate" and out["that_day_so_far"].startswith("1100 kcal")
+    tomorrow = (datetime.now().astimezone() + timedelta(days=1)).isoformat()
+    assert not (await main.tool_log_food({"name": "samosa", **guess, "when": tomorrow}))["ok"]
+
+
+@pytest.mark.asyncio
+async def test_edit_by_name_and_delete_only_after_a_yes(brain):
+    diary = food.Diary(brain)
+    await main.tool_log_food({"name": "paratha", **PARATHA})
+    await main.tool_log_food({"name": "egg paratha", **PARATHA})
+    out = await main.tool_change_food({"action": "edit", "food": "parathas", "servings": 3})
+    assert out["now"]["servings"] == 3 and out["now"]["one_serving"]["calories"] == 260
+    out = await main.tool_change_food({"action": "edit", "food": "chai", "servings": 3})
+    assert not out["ok"] and len(out["in_the_diary"]) == 2
+    await main.tool_log_food({"name": "egg curry", **PARATHA})
+    assert len((await main.tool_change_food({"action": "delete", "food": "egg"}))["which"]) == 2
+    asked = await main.tool_change_food({"action": "delete", "food": "egg curry"})
+    today = datetime.now().date()
+    assert asked["waiting_for_yes"] and len(diary.entries(today, today)) == 3
+    assert "Deleted" in await safety.gate.take("sir").run()
+    assert [e["name"] for e in diary.entries(today, today)] == ["paratha", "egg paratha"]
+
+
+@pytest.mark.asyncio
+async def test_goals_and_summaries(brain):
+    today = datetime.now().date()
+    assert (await main.tool_food_summary({}))["goals"] == "None set yet."
+    await main.tool_set_food_goals({"protein": 100, "calories": 2000})
+    out = await main.tool_set_food_goals({"protein": 150})
+    assert out["before"]["protein"] == "100 g" and out["now"] == {"calories": "2000 kcal", "protein": "150 g"}
+    noon = datetime.now().astimezone().replace(hour=0, minute=1) - timedelta(days=1)
+    await main.tool_log_food({"name": "paratha", **PARATHA, "when": noon.isoformat()})
+    await main.tool_log_food({"name": "paratha", "servings": 3, **PARATHA})
+    day = await main.tool_food_summary({})
+    assert day["left_to_goal"]["protein"] == "135 g left"
+    week = await main.tool_food_summary({"from_date": str(today - timedelta(days=6)), "to_date": str(today)})
+    assert week["days_logged"] == 2 and week["average_per_logged_day"].startswith("520 kcal")
+
+
+@pytest.mark.asyncio
+async def test_only_the_owners_voice(brain):
+    for who in (None, "ma'am"):
+        main.current_speaker.set(who)
+        for tool, args in ((main.tool_log_food, {"name": "x", **PARATHA}), (main.tool_change_food, {"action": "delete"}),
+                           (main.tool_food_summary, {}), (main.tool_set_food_goals, {"protein": 1})):
+            assert not (await tool(args))["ok"]
+    assert food.Diary(brain).entries(datetime.now().date(), datetime.now().date()) == []

@@ -27,13 +27,13 @@ import re
 import logging
 import os
 import time
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
-from . import actions, builds, commands, config, extract, hearing, knowledge, mcp_server, safety, selfknow, share, songs, storage, vault, voiceauth
+from . import actions, builds, commands, config, extract, food, hearing, knowledge, mcp_server, safety, selfknow, share, songs, storage, vault, voiceauth
 from .safety import gate
 from .agent import Agent, AgentError, Conversation
 from .lights import Lights
@@ -229,6 +229,10 @@ async def lifespan(_: FastAPI):
         agent.tools["ask_claude"] = (actions.ASK_CLAUDE_TOOL, tool_ask_claude)
         agent.tools["ask_linux"] = (actions.ASK_LINUX_TOOL, tool_ask_linux)
         agent.tools["action_log"] = (actions.ACTION_LOG_TOOL, tool_action_log)
+        agent.tools["log_food"] = (food.LOG_FOOD_TOOL, tool_log_food)
+        agent.tools["change_food"] = (food.CHANGE_FOOD_TOOL, tool_change_food)
+        agent.tools["food_summary"] = (food.FOOD_SUMMARY_TOOL, tool_food_summary)
+        agent.tools["set_food_goals"] = (food.SET_FOOD_GOALS_TOOL, tool_set_food_goals)
     if day_watcher is None:
         day_watcher = day_mod.DayWatcher(on_change=day_changed)
     if camera is None:
@@ -327,6 +331,7 @@ app.include_router(brainmap_router)
 
 from . import private  # noqa: E402  (private notes and search, /me/...)
 app.include_router(private.router)
+app.include_router(food.router)
 app.include_router(mcp_server.router)
 
 
@@ -1609,6 +1614,140 @@ async def tool_ask_claude(args: dict) -> dict:
     when = ("Claude answers questions overnight, and I'll know it next time you ask" if item["kind"] == "question"
             else "Claude will build it the next time the owner works on Astra in Claude Code")
     return {"ok": True, "passed_on": item["text"], "what_happens": when}
+
+
+# ---------------------------------------------------------------- the food diary (ASTRA Health)
+
+def _food_owner_only() -> dict | None:
+    if current_speaker.get() is None:
+        return needs_passphrase("open the food diary")
+    if current_speaker.get() != "sir":
+        return {"ok": False, "error": f"Only {config.OWNER_NAME}'s recognised voice can use their food diary."}
+    return None
+
+
+def _day(text) -> date | None:
+    """A YYYY-MM-DD from the brain; empty means today."""
+    try:
+        return date.fromisoformat(str(text)[:10]) if text else datetime.now().date()
+    except ValueError:
+        return None
+
+
+def _eaten_at(args: dict) -> tuple[float | None, str | None]:
+    """(when, problem): the time given, or None if there was none."""
+    if not args.get("when"):
+        return None, None
+    at = _aware(args["when"])
+    if at is None:
+        return None, "That isn't a valid time."
+    if at > datetime.now().astimezone() + timedelta(minutes=10):
+        return None, "That time hasn't come yet; the diary is only for what they already ate."
+    return at.timestamp(), None
+
+
+async def tool_log_food(args: dict) -> dict:
+    if (refused := _food_owner_only()) is not None:
+        return refused
+    name = str(args.get("name") or "").strip()
+    if not name:
+        return {"ok": False, "error": "I need to know what they ate."}
+    at, problem = _eaten_at(args)
+    if problem:
+        return {"ok": False, "error": problem}
+    diary = food.Diary(brain)
+    entry = {"name": name, "at": at, "count": args.get("servings") or 1, **{k: args.get(k) for k in food.MACROS}}
+    known = [f for f in await asyncio.to_thread(diary.foods) if food.same_name(f["name"], name)]
+    if known:
+        entry |= {"name": known[0]["name"], "food_id": known[0]["id"]}
+        if not args.get("they_gave_numbers"):
+            entry |= {k: known[0][k] for k in food.MACROS}
+    source = ("their own numbers" if args.get("they_gave_numbers") else
+              "saved in My Foods" if known else "your estimate")
+    if source == "your estimate":
+        entry["note"] = "Estimated by Astra from what you said."
+    added = await asyncio.to_thread(diary.add, entry)
+    day = datetime.fromtimestamp(added["at"]).date()
+    report = await asyncio.to_thread(food.day_report, diary, day)
+    return {"ok": True, "added": food.describe(added), "numbers_from": source,
+            "that_day_so_far": report["total"], "left_to_goal": report["left_to_goal"]}
+
+
+async def tool_change_food(args: dict) -> dict:
+    """Edits straight away; a deletion waits for a yes."""
+    if (refused := _food_owner_only()) is not None:
+        return refused
+    day = _day(args.get("day"))
+    if day is None:
+        return {"ok": False, "error": "The day must look like 2026-11-30."}
+    diary = food.Diary(brain)
+    if args.get("id"):
+        found = [e for e in await asyncio.to_thread(diary.entries, date(1970, 1, 2), datetime.now().date())
+                 if e["id"] == args["id"]]
+    else:
+        found = food.matching(await asyncio.to_thread(diary.entries, day, day), str(args.get("food") or ""))
+    if not found:
+        eaten = await asyncio.to_thread(diary.entries, day, day)
+        return {"ok": False, "error": "Nothing like that in the diary that day.",
+                "in_the_diary": [food.describe(e) for e in eaten]}
+    if len(found) > 1:
+        return {"ok": False, "error": "More than one fits. Ask which, or use the id.",
+                "which": [food.describe(e) for e in found]}
+    entry = found[0]
+
+    if args.get("action") == "delete":
+        async def run() -> str:
+            gone = await asyncio.to_thread(diary.remove, entry["id"])
+            return f"Deleted the {entry['name']}." if gone else "That was already gone."
+
+        said = food.describe(entry)
+        return ask_first("delete_food", {"food": entry["name"], "when": said["when"]},
+                         f"Delete {entry['name']}, {food.total([entry])['calories']:.0f} calories, "
+                         f"from {said['when']}? Yes or no?", run)
+
+    at, problem = _eaten_at(args)
+    if problem:
+        return {"ok": False, "error": problem}
+    new = {k: args[k] for k in food.MACROS if args.get(k) is not None}
+    if at is not None:
+        new["at"] = at
+    if args.get("servings"):
+        new["count"] = args["servings"]
+    if str(args.get("new_name") or "").strip():
+        new["name"] = args["new_name"]
+    if not new:
+        return {"ok": False, "error": "I need to know what to change."}
+    changed = await asyncio.to_thread(diary.change, entry["id"], new)
+    if changed is None:
+        return {"ok": False, "error": "That was already gone."}
+    return {"ok": True, "before": food.describe(entry), "now": food.describe(changed)}
+
+
+async def tool_food_summary(args: dict) -> dict:
+    if (refused := _food_owner_only()) is not None:
+        return refused
+    first = _day(args.get("from_date"))
+    last = _day(args.get("to_date")) if args.get("to_date") else first
+    if first is None or last is None or last < first:
+        return {"ok": False, "error": "Dates must look like 2026-11-30, the first one first."}
+    diary = food.Diary(brain)
+    if first == last:
+        return {"ok": True, **await asyncio.to_thread(food.day_report, diary, first)}
+    if (last - first).days > 92:
+        return {"ok": False, "error": "That's too long; ask for three months at most."}
+    return {"ok": True, **await asyncio.to_thread(food.range_report, diary, first, last)}
+
+
+async def tool_set_food_goals(args: dict) -> dict:
+    if (refused := _food_owner_only()) is not None:
+        return refused
+    new = {k: args[k] for k in food.MACROS if args.get(k) is not None}
+    if not new:
+        return {"ok": False, "error": "I need a number for calories, protein, carbs or fat."}
+    diary = food.Diary(brain)
+    before = await asyncio.to_thread(diary.goals)
+    after = await asyncio.to_thread(diary.set_goals, new)
+    return {"ok": True, "before": food.goal_lines(before), "now": food.goal_lines(after)}
 
 
 async def tool_ask_linux(args: dict) -> dict:

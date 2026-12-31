@@ -2,5 +2,7 @@
 // (it isn't in git); see Local.xcconfig.example.
 HEALTH_TEAM =
 HEALTH_BUNDLE_PREFIX = com.example
+// Astra's Tailscale name, like my-server.tail1234.ts.net (no http://). Empty: the diary stays on the phone.
+HEALTH_SERVER_HOST =
 
 #include? "Local.xcconfig"

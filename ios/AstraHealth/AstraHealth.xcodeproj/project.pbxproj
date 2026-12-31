@@ -216,6 +216,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "ASTRA Health";
 				INFOPLIST_KEY_NSCameraUsageDescription = "ASTRA Health uses the camera to photograph your meals so it can estimate their calories and macros.";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
@@ -237,6 +238,7 @@
 				CURRENT_PROJECT_VERSION = 1;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = "ASTRA Health";
 				INFOPLIST_KEY_NSCameraUsageDescription = "ASTRA Health uses the camera to photograph your meals so it can estimate their calories and macros.";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;

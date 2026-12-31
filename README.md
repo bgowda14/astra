@@ -14,6 +14,7 @@ play something on the TV, set a reminder or tell you what your day looks like.
 | Voice | On-device speech recognition with a wake phrase, spoken replies, follow-up questions, speaker recognition for two enrolled voices |
 | Memory | Learns lasting facts, notes and reminders, private search over notes and past conversations |
 | iPhone | Always-on landscape display, Dynamic Island and Action button assistant, Siri shortcuts |
+| Food | ASTRA Health, an iPhone food diary: photo estimates, goals, daily and weekly dashboard, and logging by voice through Astra ([more](ios/AstraHealth/README.md)) |
 | Mac | Menu-bar app: hold ⌥Space to talk from any app, and a full-screen Command Center for the whole house ([more](desktop/README.md)) |
 | Home | Smart lights (color, brightness, moods, double clap), TV control and YouTube playback |
 | Camera | Home and Away modes, person alerts with a snapshot. Video clip saving is implemented but not yet reliable |
@@ -45,7 +46,7 @@ play something on the TV, set a reminder or tell you what your day looks like.
 
 ## Privacy and security
 
-**Stored on the home server:** conversations, memories, notes, voiceprints, camera recordings and backups.
+**Stored on the home server:** conversations, memories, notes, the food diary, voiceprints, camera recordings and backups.
 
 **Sent to outside services:**
 
@@ -57,6 +58,7 @@ play something on the TV, set a reminder or tell you what your day looks like.
 | Email subjects and snippets, for sorting | the language model provider |
 | Search queries | the search services |
 | Camera alerts (short text and a home-network link) | ntfy.sh |
+| Meal photos and the My Foods list, from the ASTRA Health app | Anthropic |
 
 Speech is turned into text on the phone. An optional second listen (`ASTRA_HEARING_MODEL`, off by default) sends the short recording to OpenAI for better names.
 
@@ -75,7 +77,7 @@ recognised voice or passphrase. Run it only on a private tailnet you control, an
 3. **Mac app** (optional, macOS 26 or later): `desktop/build.sh --open`. See [desktop/README.md](desktop/README.md).
 4. **Camera** (optional): see the scripts in `server/deploy/`.
 
-Server tests (361 pass locally, also run in CI on every change to `server/`):
+Server tests (376 pass locally, also run in CI on every change to `server/`):
 
 ```bash
 cd server && uv run pytest

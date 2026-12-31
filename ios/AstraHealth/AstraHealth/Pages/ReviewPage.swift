@@ -206,7 +206,7 @@ struct ReviewPage: View {
     private func store() {
         context.insert(MealEntry(name: review.name.trimmingCharacters(in: .whitespacesAndNewlines), macros: perServing,
                                  count: servings, note: review.note, foodID: matchedFood?.id))
-        try? context.save()
+        context.commit()
         onSaved()
         dismiss()
     }

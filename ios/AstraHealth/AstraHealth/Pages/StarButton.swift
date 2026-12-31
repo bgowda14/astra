@@ -43,7 +43,7 @@ struct StarButton: View {
         .alert("Remove “\(food?.name ?? "")” from My Foods?", isPresented: $isRemoving) {
             Button("Remove", role: .destructive) {
                 if let food { context.delete(food) }
-                try? context.save()
+                context.commit()
             }
             Button("Cancel", role: .cancel) {}
         } message: {
@@ -58,7 +58,7 @@ struct StarButton: View {
         let new = LibraryFood(name: name, macros: entry.macros)
         context.insert(new)
         entry.foodID = new.id
-        try? context.save()
+        context.commit()
     }
 }
 

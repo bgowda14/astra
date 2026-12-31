@@ -16,12 +16,14 @@ struct SettingsPage: View {
             ScrollView {
                 VStack(spacing: Theme.gap) {
                     keyCard
+                    astraCard
                     GlassCard {
                         VStack(alignment: .leading, spacing: 8) {
                             SectionLabel(text: "Your data", symbol: "lock", tint: Theme.ink)
-                            Text("Your diary and My Foods stay on this iPhone. When you snap a meal, the photo, "
-                                 + "your My Foods list and your answers go to Anthropic for the estimate. "
-                                 + "The app doesn't keep the photo.")
+                            Text("Your diary, My Foods and goals are on this iPhone, and Astra keeps a copy on your "
+                                 + "Linux laptop. When you snap a meal, the photo, your My Foods list and your answers "
+                                 + "go to Anthropic for the estimate. The app doesn't keep the photo. When you ask Astra "
+                                 + "about food, what it looks up goes to its AI model to answer you.")
                                 .font(.astra(size: 14))
                         }
                     }
@@ -46,6 +48,29 @@ struct SettingsPage: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Photo estimates stop working until you add one again.")
+        }
+    }
+
+    private var astraCard: some View {
+        let syncer = Syncer.shared
+        return GlassCard {
+            VStack(alignment: .leading, spacing: 8) {
+                SectionLabel(text: "Astra", symbol: "arrow.triangle.2.circlepath", tint: Theme.ink)
+                if syncer.server == nil {
+                    Text("Not connected. Set Astra's address in Local.xcconfig and build again.").font(.astra(size: 14))
+                } else {
+                    if let problem = syncer.problem {
+                        Text("\(problem) Your changes are safe here and will be sent later.").font(.astra(size: 14))
+                    }
+                    Text(syncer.lastSync.map { "Last synced at \($0.formatted(date: .omitted, time: .shortened))" }
+                         ?? "Not synced since you opened the app")
+                        .font(.astra(size: 14, weight: .medium))
+                    Button(syncer.isSyncing ? "Syncing" : "Sync now") { syncer.syncNow() }
+                        .font(.astra(size: 15, weight: .medium))
+                        .frame(minHeight: 44)
+                        .disabled(syncer.isSyncing)
+                }
+            }
         }
     }
 

@@ -1,2 +1,3 @@
 HEALTH_TEAM = YOURTEAMID
 HEALTH_BUNDLE_PREFIX = com.yourname
+HEALTH_SERVER_HOST = my-server.tail1234.ts.net

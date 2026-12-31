@@ -34,7 +34,7 @@ struct FoodsPage: View {
                         .swipeActions(edge: .trailing) {
                             Button("Delete", systemImage: "trash", role: .destructive) {
                                 context.delete(food)
-                                try? context.save()
+                                context.commit()
                             }
                         }
                 }
@@ -170,7 +170,7 @@ struct FoodEditor: View {
         } else {
             context.insert(LibraryFood(name: cleanName, macros: macros))
         }
-        try? context.save()
+        context.commit()
         dismiss()
     }
 }

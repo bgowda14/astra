@@ -140,6 +140,7 @@ private struct DayList: View {
     @Environment(\.modelContext) private var context
     @Query private var entries: [MealEntry]
     @Query private var foods: [LibraryFood]
+    @Query private var goals: [DailyGoals]
     @State private var editing: MealEntry?
 
     init(day: Date) {
@@ -150,7 +151,8 @@ private struct DayList: View {
 
     var body: some View {
         List {
-            TotalsCard(total: entries.reduce(Macros()) { $0 + $1.total }, meals: entries.count).cardRow()
+            TotalsCard(total: entries.reduce(Macros()) { $0 + $1.total }, meals: entries.count,
+                       goals: goals.first?.macros ?? Macros()).cardRow()
             if entries.isEmpty {
                 GlassCard(cornerRadius: 24, padding: 16) {
                     VStack(alignment: .leading, spacing: 3) {
@@ -167,20 +169,22 @@ private struct DayList: View {
                     .swipeActions(edge: .trailing) {
                         Button("Delete", systemImage: "trash", role: .destructive) {
                             context.delete(entry)
-                            try? context.save()
+                            context.commit()
                         }
                     }
             }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
-        .sheet(item: $editing) { EntryEditor(entry: $0) }
+        // Closes by itself if Astra deletes the meal meanwhile.
+        .sheet(item: Binding(get: { entries.first { $0 === editing } }, set: { editing = $0 })) { EntryEditor(entry: $0) }
     }
 }
 
 private struct TotalsCard: View {
     let total: Macros
     let meals: Int
+    let goals: Macros
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -195,9 +199,9 @@ private struct TotalsCard: View {
             }
             .frame(height: 72)
             HStack(spacing: 0) {
-                macro("Protein", total.protein, Theme.sage)
-                macro("Carbs", total.carbs, Theme.ember)
-                macro("Fat", total.fat, Theme.plum)
+                macro(.protein)
+                macro(.carbs)
+                macro(.fat)
             }
             .padding(14)
             .background(Theme.inset, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
@@ -209,15 +213,19 @@ private struct TotalsCard: View {
         .animation(.smooth, value: total)
     }
 
-    private func macro(_ name: String, _ grams: Double, _ tint: Color) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
+    private func macro(_ measure: Measure) -> some View {
+        let goal = goals[keyPath: measure.path]
+        return VStack(alignment: .leading, spacing: 2) {
             HStack(spacing: 5) {
-                Circle().fill(tint).frame(width: 8, height: 8)
-                Text(name).font(.astra(size: 13)).foregroundStyle(Theme.ink.opacity(0.7))
+                Circle().fill(measure.tint).frame(width: 8, height: 8)
+                Text(measure.name).font(.astra(size: 13)).foregroundStyle(Theme.ink.opacity(0.7))
             }
-            Text("\(grams.formatted(.number.precision(.fractionLength(0)))) g")
+            Text("\(total[keyPath: measure.path].whole) g")
                 .font(.astra(size: 22, weight: .medium))
                 .contentTransition(.numericText())
+            if goal > 0 {
+                Text("of \(goal.whole) g").font(.astra(size: 12)).foregroundStyle(Theme.ink.opacity(0.7))
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .combine)
