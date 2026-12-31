@@ -1,0 +1,6 @@
+// Signing details. Put your own values in Local.xcconfig next to this file
+// (it isn't in git); see Local.xcconfig.example.
+HEALTH_TEAM =
+HEALTH_BUNDLE_PREFIX = com.example
+
+#include? "Local.xcconfig"
