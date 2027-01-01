@@ -3,7 +3,10 @@
 import time
 import uuid
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
+import httpx
+import openai
 import pytest
 from fastapi.testclient import TestClient
 
@@ -143,3 +146,56 @@ async def test_only_the_owners_voice(brain):
                            (main.tool_food_summary, {}), (main.tool_set_food_goals, {"protein": 1})):
             assert not (await tool(args))["ok"]
     assert food.Diary(brain).entries(datetime.now().date(), datetime.now().date()) == []
+
+
+# --- meal photos -------------------------------------------------------------
+
+class FakeOpenAI:
+    """Answers like OpenAI's chat completions, and keeps what it was asked."""
+    def __init__(self, content=None, refusal=None, error=None):
+        self.asked, self.error = None, error
+        message = SimpleNamespace(content=content, refusal=refusal)
+        self.reply = SimpleNamespace(choices=[SimpleNamespace(message=message)])
+        self.chat = SimpleNamespace(completions=SimpleNamespace(create=self.create))
+
+    async def create(self, **asked):
+        self.asked = asked
+        if self.error:
+            raise self.error
+        return self.reply
+
+
+PHOTO = {"photo": "aGk=", "instructions": "Estimate.", "request": "This meal.", "schema": {"type": "object"}}
+
+
+def test_photo_is_estimated_with_astras_key(brain, monkeypatch):
+    monkeypatch.setattr(config, "OPENAI_API_KEY", "stand-in")
+    monkeypatch.setattr(config, "OPENAI_MODEL", "a-model")
+    fake = FakeOpenAI('{"description": "Dal", "calories": 300}')
+    monkeypatch.setattr("openai.AsyncOpenAI", lambda **_: fake)
+    client = TestClient(main.app)
+    out = client.post("/me/food/estimate", json=PHOTO)
+    assert out.status_code == 200 and out.json()["estimate"] == {"description": "Dal", "calories": 300}
+    assert "stand-in" not in out.text
+    picture, text = fake.asked["messages"][1]["content"]
+    assert picture["image_url"]["url"] == "data:image/jpeg;base64,aGk=" and text["text"] == "This meal."
+    assert fake.asked["response_format"]["json_schema"]["schema"] == PHOTO["schema"]
+    for bad in ({}, {**PHOTO, "photo": ""}, {**PHOTO, "photo": "x" * (food.MAX_PHOTO + 1)}, {**PHOTO, "schema": "x"}):
+        assert client.post("/me/food/estimate", json=bad).status_code == 400
+    monkeypatch.setattr(config, "PERSONAL_DEVICES", set())
+    assert client.post("/me/food/estimate", json=PHOTO).status_code == 403
+
+
+def test_a_failed_estimate_says_why(brain, monkeypatch):
+    client = TestClient(main.app)
+    monkeypatch.setattr(config, "OPENAI_API_KEY", "")
+    out = client.post("/me/food/estimate", json=PHOTO)
+    assert out.status_code == 502 and "no OpenAI key" in out.json()["error"]
+    monkeypatch.setattr(config, "OPENAI_API_KEY", "stand-in")
+    monkeypatch.setattr(config, "OPENAI_MODEL", "a-model")
+    slow = openai.APITimeoutError(request=httpx.Request("POST", "https://example.test"))
+    for fake, words in ((FakeOpenAI(refusal="no"), "declined"), (FakeOpenAI("not json"), "expected form"),
+                        (FakeOpenAI("[1]"), "expected form"), (FakeOpenAI(error=slow), "too long")):
+        monkeypatch.setattr("openai.AsyncOpenAI", lambda fake=fake, **_: fake)
+        out = client.post("/me/food/estimate", json=PHOTO)
+        assert out.status_code == 502 and words in out.json()["error"]

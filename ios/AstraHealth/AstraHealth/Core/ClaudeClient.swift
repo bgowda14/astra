@@ -3,11 +3,12 @@ import Foundation
 /// Everything that can go wrong, in words worth showing.
 enum EstimateError: LocalizedError, Equatable {
     case noKey, badKey, noCredit, offline, timedOut, busy, unreadablePhoto, unreadableAnswer, declined
-    case server(String)
+    case astraUnreachable
+    case astra(String), server(String)
 
     var errorDescription: String? {
         switch self {
-        case .noKey: "No API key yet. Add your Anthropic API key in Settings and try again."
+        case .noKey: "No API key yet, and the app isn't connected to Astra. Add an Anthropic API key in Settings."
         case .badKey: "Anthropic didn't accept your API key. Check it in Settings."
         case .noCredit: "Your Anthropic account is out of credit. Add some in the Claude Console, then try again."
         case .offline: "Couldn't reach Claude. Check your internet connection and try again."
@@ -16,6 +17,8 @@ enum EstimateError: LocalizedError, Equatable {
         case .unreadablePhoto: "That photo couldn't be read. Try another one."
         case .unreadableAnswer: "Claude's answer wasn't in the expected form. Try again."
         case .declined: "Claude declined to look at this photo. Try another one."
+        case .astraUnreachable: "Can't reach Astra. Turn on Tailscale here, check that the Linux laptop is running, and try again."
+        case .astra(let message): message
         case .server(let message): "Something went wrong: \(message)"
         }
     }
@@ -117,9 +120,8 @@ struct ClaudeClient: Sendable {
         if reply.stop_reason == "refusal" { throw EstimateError.declined }
         guard reply.stop_reason == "end_turn",
               let text = reply.content.last(where: { $0.type == "text" })?.text,
-              var estimate = try? JSONDecoder().decode(Estimate.self, from: Data(text.utf8))
+              let estimate = try? JSONDecoder().decode(Estimate.self, from: Data(text.utf8))
         else { throw EstimateError.unreadableAnswer }
-        estimate.questions = Array(estimate.questions.prefix(2))
-        return estimate
+        return estimate.tidied
     }
 }

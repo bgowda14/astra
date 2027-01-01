@@ -58,7 +58,7 @@ play something on the TV, set a reminder or tell you what your day looks like.
 | Email subjects and snippets, for sorting | the language model provider |
 | Search queries | the search services |
 | Camera alerts (short text and a home-network link) | ntfy.sh |
-| Meal photos and the My Foods list, from the ASTRA Health app | Anthropic |
+| Meal photos and the My Foods list, from the ASTRA Health app | OpenAI, or Anthropic if you add your own key in the app |
 
 Speech is turned into text on the phone. An optional second listen (`ASTRA_HEARING_MODEL`, off by default) sends the short recording to OpenAI for better names.
 
@@ -77,7 +77,7 @@ recognised voice or passphrase. Run it only on a private tailnet you control, an
 3. **Mac app** (optional, macOS 26 or later): `desktop/build.sh --open`. See [desktop/README.md](desktop/README.md).
 4. **Camera** (optional): see the scripts in `server/deploy/`.
 
-Server tests (376 pass locally, also run in CI on every change to `server/`):
+Server tests (378 pass locally, also run in CI on every change to `server/`):
 
 ```bash
 cd server && uv run pytest

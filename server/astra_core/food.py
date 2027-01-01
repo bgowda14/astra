@@ -1,6 +1,7 @@
 """The owner's food diary, shared with the ASTRA Health app on their iPhone.
 
-    POST /me/food/sync   {"since", "changes"} -> {"rev", "changes"}
+    POST /me/food/sync       {"since", "changes"} -> {"rev", "changes"}
+    POST /me/food/estimate   {"photo", "instructions", "request", "schema"} -> {"estimate"}
 
 Three kinds of record live in brain.db: "entry" (something eaten), "food" (a My
 Foods item) and "goals" (one record, the daily targets). Each has an id, the time
@@ -9,9 +10,10 @@ it changed and the last revision it saw, and gets back everything newer. A recor
 changed on both sides since then keeps the later change. Deleted records stay as
 markers, so a deletion reaches the other side too.
 
-Only the owner's own devices may sync (see private.py). Nothing here calls an
-outside service; what Astra looks up to answer a question goes to its brain model
-like any other answer.
+Only the owner's own devices may use these (see private.py). Syncing calls no
+outside service. An estimate sends the meal photo to OpenAI with Astra's own key,
+which stays on this laptop; the photo isn't kept. What Astra looks up to answer a
+question goes to its brain model like any other answer.
 """
 
 from __future__ import annotations
@@ -28,7 +30,7 @@ from datetime import date, datetime, timedelta
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 
-from . import private
+from . import config, private
 
 log = logging.getLogger("astra.food")
 
@@ -266,6 +268,72 @@ async def sync(request: Request) -> JSONResponse:
     if changes:
         log.info("food diary: %d change(s) from the app", len(changes))   # never what was eaten
     return JSONResponse(reply, headers={"Cache-Control": "no-store"})
+
+
+# ---------------------------------------------------------------- meal photos
+
+MAX_PHOTO = 3_000_000    # letters of base64; the app sends about 1.4 million at most
+MAX_TEXT = 40_000
+ESTIMATE_WAIT_S = 75     # the app gives up after 90
+
+
+class EstimateFailed(Exception):
+    """An estimate that didn't work, in words for the app to show."""
+
+
+async def estimate_photo(photo: str, instructions: str, request: str, schema: dict, client=None) -> dict:
+    """Asks OpenAI about one meal photo. The app brings the instructions and the
+    shape of the answer, so they are written down in one place only."""
+    import openai
+
+    if not config.OPENAI_API_KEY or not config.OPENAI_MODEL:
+        raise EstimateFailed("Astra has no OpenAI key to estimate photos with.")
+    client = client or openai.AsyncOpenAI(api_key=config.OPENAI_API_KEY, timeout=ESTIMATE_WAIT_S, max_retries=0)
+    try:
+        reply = await client.chat.completions.create(
+            model=config.OPENAI_MODEL, reasoning_effort="medium", max_completion_tokens=8000,
+            response_format={"type": "json_schema",
+                             "json_schema": {"name": "estimate", "strict": True, "schema": schema}},
+            messages=[{"role": "system", "content": instructions},
+                      {"role": "user", "content": [
+                          {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64," + photo}},
+                          {"type": "text", "text": request}]}])
+    except openai.AuthenticationError as e:
+        raise EstimateFailed("OpenAI didn't accept Astra's key.") from e
+    except openai.RateLimitError as e:
+        raise EstimateFailed("Astra's OpenAI account is busy or out of credit. Try again in a moment.") from e
+    except openai.APITimeoutError as e:
+        raise EstimateFailed("Astra took too long to answer. Try again.") from e
+    except openai.APIError as e:
+        log.warning("meal photo: %s", type(e).__name__)   # the message could quote the request
+        raise EstimateFailed("Astra couldn't get an estimate. Try again.") from e
+    answer = reply.choices[0].message
+    if getattr(answer, "refusal", None):
+        raise EstimateFailed("Astra's AI model declined to look at this photo. Try another one.")
+    try:
+        estimate = json.loads(answer.content or "")
+    except ValueError:
+        estimate = None
+    if not isinstance(estimate, dict):
+        raise EstimateFailed("Astra's answer wasn't in the expected form. Try again.")
+    return estimate
+
+
+@router.post("/estimate")
+async def estimate(request: Request) -> JSONResponse:
+    if no := private._refusal(request, needs_json=True):
+        return no
+    body = await private._body(request)
+    photo, schema = body.get("photo"), body.get("schema")
+    texts = [body.get("instructions"), body.get("request")]
+    if (not isinstance(photo, str) or not 0 < len(photo) <= MAX_PHOTO or not isinstance(schema, dict)
+            or not all(isinstance(t, str) and 0 < len(t) <= MAX_TEXT for t in texts)):
+        return private._fail(400, "That isn't a meal photo.")
+    try:
+        found = await estimate_photo(photo, *texts, schema)
+    except EstimateFailed as e:
+        return private._fail(502, str(e))
+    return JSONResponse({"ok": True, "estimate": found}, headers={"Cache-Control": "no-store"})
 
 
 # ---------------------------------------------------------------- what the brain is told

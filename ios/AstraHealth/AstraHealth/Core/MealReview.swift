@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// One photo on its way to becoming an entry: ask Claude, let the user edit, ask again.
+/// One photo on its way to becoming an entry: get an estimate, let the user edit, ask again.
 @MainActor @Observable
 final class MealReview: Identifiable {
     enum Phase: Equatable { case estimating, failed(EstimateError), ready }
@@ -19,7 +19,6 @@ final class MealReview: Identifiable {
     var note = ""
     var answers = ["", ""]
 
-    private let client = ClaudeClient()
     private var jpeg: Data?
     /// Everything answered so far, so a later round doesn't forget the first.
     private var answeredBefore: [AnsweredQuestion] = []
@@ -37,7 +36,7 @@ final class MealReview: Identifiable {
         }
     }
 
-    /// The numbers differ from what Claude gave.
+    /// The numbers differ from the estimate.
     var wasCorrected: Bool { estimate.map { $0.macros != macros } ?? false }
 
     func start(library: [KnownFood]) async {
@@ -71,7 +70,7 @@ final class MealReview: Identifiable {
         }
     }
 
-    /// Skip Claude and type the numbers in.
+    /// Skip the estimate and type the numbers in.
     func enterByHand() {
         estimate = nil
         phase = .ready
@@ -80,7 +79,11 @@ final class MealReview: Identifiable {
     private func ask(library: [KnownFood], followUp: FollowUp?) async throws -> Estimate {
         if jpeg == nil { jpeg = await PhotoShrinker.jpeg(from: photo) }
         guard let jpeg else { throw EstimateError.unreadablePhoto }
-        return try await client.estimate(photo: jpeg, library: library, followUp: followUp)
+        // Your own Anthropic key if there is one, otherwise Astra and its key.
+        if Keychain.readKey() == nil, let server = Syncer.configuredServer {
+            return try await AstraClient(server: server).estimate(photo: jpeg, library: library, followUp: followUp)
+        }
+        return try await ClaudeClient().estimate(photo: jpeg, library: library, followUp: followUp)
     }
 
     private func show(_ new: Estimate) {

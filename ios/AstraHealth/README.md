@@ -1,6 +1,6 @@
 # ASTRA Health
 
-A personal food diary for iPhone. Snap a meal, and Claude estimates its calories, protein, carbs and fat.
+A personal food diary for iPhone. Snap a meal, and AI estimates its calories, protein, carbs and fat.
 A dashboard shows protein, carbs, fat and calories against your goals, by day and by week.
 SwiftUI, Swift 6, iOS 17 or later, SwiftData on the phone, and an optional copy on your Astra server, so you can log,
 change and delete food or set goals by telling Astra.
@@ -16,11 +16,13 @@ change and delete food or set goals by telling Astra.
 4. To connect it to Astra, set `HEALTH_SERVER_HOST` in `Local.xcconfig` to the server's Tailscale name, and list the
    iPhone's Tailscale address in `ASTRA_PERSONAL_DEVICES` in the server's `.env`. Left empty, the diary stays on the
    phone.
-5. In the app, tap the gear and paste your Anthropic API key. It is kept in the iOS Keychain.
+5. Connected to Astra, photo estimates work right away with Astra's own OpenAI key, which stays on the server. To use
+   Claude instead, or without Astra, tap the gear and paste an Anthropic API key. It is kept in the iOS Keychain.
 
 ## How it is put together
 
-- `Core/ClaudeClient.swift` sends the photo to the Anthropic API and reads the answer; `Core/Estimate.swift` holds the
+- `Core/AstraClient.swift` sends the photo to Astra, and `Core/ClaudeClient.swift` sends it to the Anthropic API when
+  the app has its own key; `Core/Estimate.swift` holds the
   prompt and the JSON shape; `Core/MealReview.swift` runs one photo from estimate to result.
 - `Core/Models.swift` has what is stored: diary entries, My Foods and the daily goals. Photos are not stored.
 - `Core/Sync.swift` keeps the phone and Astra the same: `context.commit()` saves and marks a change, and `Syncer` sends

@@ -50,6 +50,16 @@ final class ClaudeReplyTests: XCTestCase {
         } catch { XCTAssertEqual(error as? EstimateError, .noKey) }
     }
 
+    func testAstrasAnswerAndItsReasons() throws {
+        let estimate = try AstraClient.parse(Data(#"{"ok":true,"estimate":\#(good)}"#.utf8), status: 200)
+        XCTAssertEqual(estimate.macros.calories, 520)
+        XCTAssertEqual(estimate.questions, ["Ghee?", "Sugar?"])
+        XCTAssertThrowsError(try AstraClient.parse(Data(#"{"ok":false,"error":"Try again."}"#.utf8), status: 502)) {
+            XCTAssertEqual($0 as? EstimateError, .astra("Try again."))
+        }
+        XCTAssertThrowsError(try AstraClient.parse(Data("{}".utf8), status: 200))
+    }
+
     func testPromptCarriesLibraryAndAnswers() {
         let text = EstimatePrompt.userText(
             library: [KnownFood(name: "paratha", macros: Macros(calories: 260, protein: 5, carbs: 36, fat: 10.5))],

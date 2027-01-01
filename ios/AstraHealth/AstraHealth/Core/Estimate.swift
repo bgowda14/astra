@@ -1,6 +1,6 @@
 import Foundation
 
-/// What Claude sends back about a meal photo.
+/// What the AI model sends back about a meal photo.
 struct Estimate: Codable, Equatable, Sendable {
     enum Confidence: String, Codable, Sendable { case low, medium, high }
 
@@ -25,9 +25,16 @@ struct Estimate: Codable, Equatable, Sendable {
     var macros: Macros {
         Macros(calories: max(0, calories), protein: max(0, proteinG), carbs: max(0, carbsG), fat: max(0, fatG)).rounded
     }
+
+    /// Two questions at most, whatever the model sent.
+    var tidied: Estimate {
+        var copy = self
+        copy.questions = Array(questions.prefix(2))
+        return copy
+    }
 }
 
-/// A library food as told to Claude.
+/// A library food as told to the model.
 struct KnownFood: Sendable {
     let name: String
     let macros: Macros
@@ -87,7 +94,7 @@ enum EstimatePrompt {
         "\(m.calories.tidy) kcal, \(m.protein.tidy) g protein, \(m.carbs.tidy) g carbs, \(m.fat.tidy) g fat"
     }
 
-    /// The JSON shape Claude must answer in.
+    /// The JSON shape the model must answer in.
     static var schema: [String: Any] {
         let number = ["type": "number"], string = ["type": "string"]
         let properties: [String: Any] = [

@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// The API key, and what the app does with your data.
+/// Where photo estimates come from, and what the app does with your data.
 struct SettingsPage: View {
     @Environment(\.dismiss) private var dismiss
 
@@ -22,7 +22,8 @@ struct SettingsPage: View {
                             SectionLabel(text: "Your data", symbol: "lock", tint: Theme.ink)
                             Text("Your diary, My Foods and goals are on this iPhone, and Astra keeps a copy on your "
                                  + "Linux laptop. When you snap a meal, the photo, your My Foods list and your answers "
-                                 + "go to Anthropic for the estimate. The app doesn't keep the photo. When you ask Astra "
+                                 + (usesAstra ? "go through Astra to OpenAI" : "go to Anthropic")
+                                 + " for the estimate. Neither the app nor Astra keeps the photo. When you ask Astra "
                                  + "about food, what it looks up goes to its AI model to answer you.")
                                 .font(.astra(size: 14))
                         }
@@ -47,7 +48,8 @@ struct SettingsPage: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Photo estimates stop working until you add one again.")
+            Text(Syncer.configuredServer == nil ? "Photo estimates stop working until you add one again."
+                 : "Photo estimates will use Astra's key instead.")
         }
     }
 
@@ -76,11 +78,16 @@ struct SettingsPage: View {
 
     private var keyCard: some View {
         VStack(alignment: .leading, spacing: 12) {
-            SectionLabel(text: "Anthropic API key", symbol: "key", tint: Theme.ink)
-            Text(savedKey.map { "Saved, ending in \($0.suffix(4))" } ?? "Not set yet")
+            SectionLabel(text: "Photo estimates", symbol: "key", tint: Theme.ink)
+            Text(savedKey.map { "Using your key, ending in \($0.suffix(4))" } ?? (usesAstra ? "Using Astra's key" : "No key yet"))
                 .font(.astra(size: 18, weight: .medium))
+            if usesAstra {
+                Text("Nothing to set up. Keep Tailscale on and the Linux laptop running. To use Claude instead, "
+                     + "add your own Anthropic API key.")
+                    .font(.astra(size: 14))
+            }
             HStack(spacing: 8) {
-                SecureField(savedKey == nil ? "Paste your key" : "Paste a new key", text: $typed)
+                SecureField(savedKey == nil ? "Paste an Anthropic key" : "Paste a new key", text: $typed)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .font(.astra(size: 16))
@@ -119,6 +126,8 @@ struct SettingsPage: View {
         case .failed(let message): Text(message).font(.astra(size: 14)).foregroundStyle(Theme.alarm)
         }
     }
+
+    private var usesAstra: Bool { savedKey == nil && Syncer.configuredServer != nil }
 
     private var cleanKey: String { typed.trimmingCharacters(in: .whitespacesAndNewlines) }
 

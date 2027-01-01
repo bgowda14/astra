@@ -1,7 +1,7 @@
 import UIKit
 
 /// Makes a photo small enough to send: at most 1568 points on the long side
-/// (Claude gains little from more) and under about 1 MB.
+/// (the models gain little from more) and under about 1 MB.
 enum PhotoShrinker {
     static let maxBytes = 1_000_000
     static let maxSide: CGFloat = 1568
