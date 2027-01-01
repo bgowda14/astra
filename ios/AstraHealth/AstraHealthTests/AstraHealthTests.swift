@@ -60,6 +60,22 @@ final class ClaudeReplyTests: XCTestCase {
         XCTAssertThrowsError(try AstraClient.parse(Data("{}".utf8), status: 200))
     }
 
+    func testSpeechThatStartsOverKeepsWhatCameBefore() {
+        XCTAssertTrue(Listener.startedOver("and", after: "two parathas", gap: 1.5))
+        XCTAssertFalse(Listener.startedOver("two parathas and a chai", after: "two parathas", gap: 1.5))
+        XCTAssertFalse(Listener.startedOver("to paratha", after: "two parathas", gap: 0.2))   // just a correction
+        XCTAssertFalse(Listener.startedOver("two parathas", after: "to parathas", gap: 2))      // also a correction
+        XCTAssertFalse(Listener.startedOver("two", after: "to", gap: 2, isLast: true))
+        XCTAssertTrue(Listener.startedOver("and three eggs", after: "two parathas and a chai", gap: 1.5))
+        XCTAssertFalse(Listener.startedOver("two", after: "", gap: 5))
+    }
+
+    func testPercentOfTheGoal() {
+        XCTAssertEqual(GoalPercent.text(36, of: 150), "24%")
+        XCTAssertEqual(GoalPercent.text(180, of: 150), "120%")
+        XCTAssertEqual(GoalPercent.text(36, of: 0), "–")
+    }
+
     func testPromptCarriesLibraryAndAnswers() {
         let text = EstimatePrompt.userText(
             library: [KnownFood(name: "paratha", macros: Macros(calories: 260, protein: 5, carbs: 36, fat: 10.5))],

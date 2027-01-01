@@ -1,43 +1,60 @@
 import Foundation
 
-/// Asks Astra for an estimate. Astra uses its own API key on the Linux laptop, so this phone needs none.
+/// Asks Astra, on the Linux laptop, for estimates and about the diary. Astra uses its own API key, so this phone needs none.
 struct AstraClient: Sendable {
     let server: URL
     var session = URLSession.shared
 
     func estimate(photo: Data, library: [KnownFood], followUp: FollowUp? = nil) async throws -> Estimate {
-        var request = URLRequest(url: server.appending(path: "me/food/estimate"), timeoutInterval: 90)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "content-type")
-        request.httpBody = try JSONSerialization.data(withJSONObject: [
+        let (data, status) = try await post("me/food/estimate", wait: 90, late: "Try again.", [
             "photo": photo.base64EncodedString(),
             "instructions": EstimatePrompt.system,
             "request": EstimatePrompt.userText(library: library, followUp: followUp),
             "schema": EstimatePrompt.schema,
-        ] as [String: Any])
-        let data: Data, response: URLResponse
+        ])
+        return try Self.parse(data, status: status)
+    }
+
+    struct Answer: Decodable { let reply: String; let asks: Bool }
+
+    /// Tells Astra something about the diary, in your own words.
+    func say(_ text: String) async throws -> Answer {
+        let (data, status) = try await post("me/food/say", wait: 60,
+                                            late: "Check the diary before you say it again.", ["text": text])
+        if status == 200, let answer = try? JSONDecoder().decode(Answer.self, from: data) { return answer }
+        throw EstimateError.astra(Self.reason(in: data) ?? "Astra couldn't answer (error \(status)). Try again.")
+    }
+
+    private func post(_ path: String, wait: TimeInterval, late: String, _ body: [String: Any]) async throws -> (Data, Int) {
+        var request = URLRequest(url: server.appending(path: path), timeoutInterval: wait)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "content-type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: body)
         do {
-            (data, response) = try await session.data(for: request)
+            let (data, response) = try await session.data(for: request)
+            return (data, (response as? HTTPURLResponse)?.statusCode ?? 0)
         } catch let error as URLError {
             switch error.code {
             case .cancelled: throw CancellationError()
-            case .timedOut: throw EstimateError.astra("Astra took too long to answer. Try again.")
+            case .timedOut, .networkConnectionLost: throw EstimateError.astra("Astra took too long to answer. \(late)")
             default: throw EstimateError.astraUnreachable
             }
         }
-        return try Self.parse(data, status: (response as? HTTPURLResponse)?.statusCode ?? 0)
+    }
+
+    private static func reason(in data: Data) -> String? {
+        struct Refusal: Decodable { let error: String }
+        return (try? JSONDecoder().decode(Refusal.self, from: data))?.error
     }
 
     static func parse(_ data: Data, status: Int) throws -> Estimate {
         struct Reply: Decodable { let estimate: Estimate }
-        struct Refusal: Decodable { let error: String }
         if status == 200 {
             guard let reply = try? JSONDecoder().decode(Reply.self, from: data) else {
                 throw EstimateError.astra("Astra's answer wasn't in the expected form. Try again.")
             }
             return reply.estimate.tidied
         }
-        let reason = (try? JSONDecoder().decode(Refusal.self, from: data))?.error
-        throw EstimateError.astra(reason ?? "Astra couldn't get an estimate (error \(status)). Try again.")
+        throw EstimateError.astra(reason(in: data) ?? "Astra couldn't get an estimate (error \(status)). Try again.")
     }
 }

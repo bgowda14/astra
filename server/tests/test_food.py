@@ -1,5 +1,6 @@
 """The food diary: shared with the ASTRA Health app, and changed by voice."""
 
+import json
 import time
 import uuid
 from datetime import datetime, timedelta
@@ -148,6 +149,18 @@ async def test_only_the_owners_voice(brain):
     assert food.Diary(brain).entries(datetime.now().date(), datetime.now().date()) == []
 
 
+@pytest.mark.asyncio
+async def test_a_slip_in_the_year_is_caught(brain):
+    now = datetime.now().astimezone()
+    last_year = (now - timedelta(days=365)).isoformat()
+    assert "check the year" in (await main.tool_log_food({"name": "x", **PARATHA, "when": last_year}))["error"]
+    assert "check the year" in (await main.tool_food_summary({"from_date": last_year[:10]}))["error"]
+    await main.tool_log_food({"name": "x", **PARATHA, "when": (now - timedelta(days=1)).isoformat()})
+    both = await main.tool_food_summary({"from_date": "yesterday", "to_date": "today"})
+    assert both["days_logged"] == 1
+    assert (await main.tool_food_summary({"from_date": "yesterday"}))["total"].startswith("260 kcal")
+
+
 # --- meal photos -------------------------------------------------------------
 
 class FakeOpenAI:
@@ -199,3 +212,81 @@ def test_a_failed_estimate_says_why(brain, monkeypatch):
         monkeypatch.setattr("openai.AsyncOpenAI", lambda fake=fake, **_: fake)
         out = client.post("/me/food/estimate", json=PHOTO)
         assert out.status_code == 502 and words in out.json()["error"]
+
+
+# --- talking in the app ------------------------------------------------------
+
+@pytest.fixture
+def say(brain, monkeypatch):
+    """Says something in the app, with a stand-in brain that calls the given tools and then speaks."""
+    monkeypatch.setattr(config, "OPENAI_API_KEY", "stand-in")
+    monkeypatch.setattr(config, "OPENAI_MODEL", "a-model")
+    monkeypatch.setattr(main, "food_talk", main.Conversation())
+    monkeypatch.setattr(main, "food_gate", safety.Gate())
+    monkeypatch.setattr(main, "food_just_logged", [])
+    client = TestClient(main.app)
+
+    def go(text, *calls, reply="Okay.", fails=False):
+        async def stream(history, said, prompt):
+            go.prompt, go.history = prompt, history
+            for name, args in calls:
+                await main.food_agent._run_tool(name, json.dumps(args))
+            if fails:
+                raise main.AgentError("unavailable")
+            yield reply
+        monkeypatch.setattr(main.food_agent, "_stream_openai", stream)
+        return client.post("/me/food/say", json={"text": text})
+    return go
+
+
+def today(brain):
+    return [e["name"] for e in food.Diary(brain).entries(datetime.now().date(), datetime.now().date())]
+
+
+def test_talking_in_the_app_logs_and_deletes_after_one_yes(say, brain):
+    out = say("two parathas and a chai", ("log_food", {"name": "Paratha", "servings": 2, **PARATHA}),
+              ("log_food", {"name": "Chai", "calories": 100}), reply="Added both.").json()
+    assert out == {"ok": True, "reply": "Added both.", "asks": False}
+    both = [("change_food", {"action": "delete", "food": n}) for n in ("paratha", "chai", "chai")]
+    out = say("delete both", *both, reply="").json()
+    assert out["asks"] and out["reply"] == "Delete Paratha (520 kcal) and Chai (100 kcal)?"
+    assert "Paratha" in say.prompt and say.history == [("two parathas and a chai", "Added both.")]
+    assert len(today(brain)) == 2
+    assert say("yes").json()["reply"] == "Deleted Paratha and Chai." and today(brain) == []
+    assert say("yes", reply="Yes what?").json()["reply"] == "Yes what?"      # nothing is waiting any more
+
+
+def test_anything_but_a_yes_deletes_nothing(say, brain):
+    for answer in ("no", "nah keep it", "no, leave them", "how much protein have I had?"):
+        food.Diary(brain).add({"name": "Samosa", **PARATHA})
+        say("delete the samosa", ("change_food", {"action": "delete", "food": "samosa"}))
+        said = say(answer, reply="Something else.").json()["reply"]
+        if answer.endswith("?"):
+            assert "nothing was deleted" in say.prompt
+        else:
+            assert said == "Okay, I left it."
+        say("yes")
+        assert today(brain) == ["Samosa"]
+        food.Diary(brain).remove(food.Diary(brain).entries(datetime.now().date(), datetime.now().date())[0]["id"])
+
+
+def test_talking_only_reaches_the_diary_and_only_from_own_devices(say, brain, monkeypatch):
+    assert set(main.food_agent.tools) == {"log_food", "change_food", "food_summary", "set_food_goals"}
+    assert say("").status_code == 400 and say("x" * 1001).status_code == 400
+    lost = say("a samosa", ("log_food", {"name": "Samosa", **PARATHA}), fails=True)
+    assert lost.status_code == 200 and "saved" in lost.json()["reply"]
+    assert say("hello", fails=True).status_code == 502
+    monkeypatch.setattr(config, "PERSONAL_DEVICES", set())
+    assert say("a samosa").status_code == 403
+
+
+def test_the_brain_cannot_log_the_last_message_twice(say, brain):
+    banana = ("log_food", {"name": "Banana", **PARATHA})
+    say("add a banana and remove the idlis", banana)
+    say("hmm wait, keep the idlis", banana)
+    assert today(brain) == ["Banana"]
+    say("and another one", banana)
+    say("one banana", banana)
+    assert today(brain) == ["Banana"] * 3
+    assert say("had lunch", reply="What was it?\nWhat was it?").json()["reply"] == "What was it?"
+

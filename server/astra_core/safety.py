@@ -83,8 +83,8 @@ WAIT_S = 120
 _FILLER = r"(?:please|astra|sir|go ahead|do it|add it|delete it|cancel it|forget it|that s right|thanks|thank you)"
 _YES = re.compile(rf"(?:yes|yeah|yep|yup|sure|ok|okay|go ahead|do it|please do|confirm|confirmed|add it|haan|howdu|aama)"
                   rf"(?:\s+{_FILLER})*")
-_NO = re.compile(rf"(?:no|nope|don t|do not|never ?mind|cancel|stop|leave it|forget it|not now|bas|ruko|beda|venda)"
-                 rf"(?:\s+(?:{_FILLER}|don t|it))*")
+_NO = re.compile(rf"(?:no|nope|nah|don t|do not|never ?mind|cancel|stop|(?:leave|keep) (?:it|them|that|those)|forget it|not now|bas|ruko|beda|venda)"
+                 rf"(?:\s+(?:{_FILLER}|don t|it|(?:leave|keep) (?:it|them|that|those)))*")
 
 
 def _words(text: str) -> str:

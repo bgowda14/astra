@@ -23,8 +23,9 @@ struct SettingsPage: View {
                             Text("Your diary, My Foods and goals are on this iPhone, and Astra keeps a copy on your "
                                  + "Linux laptop. When you snap a meal, the photo, your My Foods list and your answers "
                                  + (usesAstra ? "go through Astra to OpenAI" : "go to Anthropic")
-                                 + " for the estimate. Neither the app nor Astra keeps the photo. When you ask Astra "
-                                 + "about food, what it looks up goes to its AI model to answer you.")
+                                 + " for the estimate. Neither the app nor Astra keeps the photo. When you talk "
+                                 + "to Astra, your voice becomes text on this iPhone (or at Apple, if iOS can't do it here), and the text and your recent meals "
+                                 + "go through Astra to OpenAI for the answer.")
                                 .font(.astra(size: 14))
                         }
                     }

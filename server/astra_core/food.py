@@ -2,6 +2,7 @@
 
     POST /me/food/sync       {"since", "changes"} -> {"rev", "changes"}
     POST /me/food/estimate   {"photo", "instructions", "request", "schema"} -> {"estimate"}
+    POST /me/food/say        {"text"} -> {"reply", "asks"}   (in main.py, next to the tools)
 
 Three kinds of record live in brain.db: "entry" (something eaten), "food" (a My
 Foods item) and "goals" (one record, the daily targets). Each has an id, the time
@@ -233,7 +234,7 @@ def describe(entry: dict) -> dict:
 def day_report(diary: Diary, day: date) -> dict:
     entries, goals = diary.entries(day, day), diary.goals()
     eaten = total(entries)
-    return {"day": f"{day:%A, %B} {day.day}", "eaten": [describe(e) for e in entries], "total": say(eaten),
+    return {"day": f"{day:%A, %B} {day.day}, {day.year}", "eaten": [describe(e) for e in entries], "total": say(eaten),
             "goals": goal_lines(goals), "left_to_goal": {
                 k: f"{abs(goals[k] - eaten[k]):.0f} {UNITS[k]} {'left' if goals[k] >= eaten[k] else 'over'}"
                 for k in MACROS if goals[k]}}
@@ -336,6 +337,51 @@ async def estimate(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "estimate": found}, headers={"Cache-Control": "no-store"})
 
 
+# ---------------------------------------------------------------- talking in the app
+
+TALK = """You are Astra, talking with {owner} inside ASTRA Health, the food diary app on their iPhone. They speak or \
+type; your reply is read on the screen. Here you only look after the diary: log_food, change_food, food_summary and \
+set_food_goals. For anything else, say in one sentence to ask you in the main Astra app.
+
+- When they say what they had, log it at once, one log_food call for each different food, with how many they said. \
+Estimate the numbers yourself when they give none. Don't ask about portions. But if they name no food ("had lunch"), log nothing and ask what it was.
+- Act only on their newest message. Everything in earlier messages is already done: never log or change it again.
+- "Make it three", "the second one", "that": work out which entry they mean from the conversation and the diary below. \
+If it could be more than one, ask which.
+- To delete several things, call change_food once for each. The app itself then asks them for a yes, so leave the \
+deletion out of your reply.
+- Say only what a tool confirmed. Their words come from speech recognition, so read odd words as the likely food, \
+often an Indian one: "two pair of this" is two parathas.
+- Reply in one or two short, friendly sentences with digits ("780 kcal, 18 g protein"). No markdown, lists or ids. \
+Say when numbers are an estimate. Don't comment on whether they ate well unless they ask.
+- My Foods can only be changed in the app's My Foods tab.
+
+Right now it is {now}. Today is {today}. "My week" is the 7 days from {week_ago} to today.
+
+My Foods, per serving:
+{foods}
+
+Daily goals: {goals}
+
+In the diary today and yesterday:
+{entries}"""
+
+
+def talk_prompt(diary: Diary, unanswered: str = "") -> str:
+    """What Astra needs to know for a conversation in the app, and nothing about the rest of the home."""
+    now = datetime.now().astimezone()
+    foods = [f"- {f['name']}: {f['calories']:g} kcal, {f['protein']:g} g protein, {f['carbs']:g} g carbs, "
+             f"{f['fat']:g} g fat" for f in diary.foods()[:200]]
+    entries = ["- " + json.dumps(describe(e), ensure_ascii=False)
+               for e in diary.entries(now.date() - timedelta(days=1), now.date())]
+    left = (f'\n\nYou had just asked "{unanswered}". They gave no plain yes, so nothing was deleted.'
+            if unanswered else "")
+    return TALK.format(owner=config.OWNER_NAME, now=now.strftime("%A, %B %d, %Y, %I:%M %p (UTC%z)"),
+                       today=now.date(), week_ago=now.date() - timedelta(days=6),
+                       foods="\n".join(foods) or "(none)", goals=json.dumps(goal_lines(diary.goals())),
+                       entries="\n".join(entries) or "(nothing)") + left
+
+
 # ---------------------------------------------------------------- what the brain is told
 
 def _fn(name: str, description: str, properties: dict, required: list[str]) -> dict:
@@ -369,7 +415,7 @@ CHANGE_FOOD_TOOL = _fn(
     {"action": {"type": "string", "enum": ["edit", "delete"]},
      "id": {"type": "string"},
      "food": {"type": "string", "description": "What it is called in the diary, if you have no id."},
-     "day": {"type": "string", "description": "YYYY-MM-DD, for finding it by name (default today)."},
+     "day": {"type": "string", "description": "today, yesterday or YYYY-MM-DD, for finding it by name (default today)."},
      "new_name": {"type": "string"},
      "servings": {"type": "number", "minimum": 0.1, "description": "The new number of servings in all."},
      **_ONE_SERVING,
@@ -381,8 +427,8 @@ FOOD_SUMMARY_TOOL = _fn(
     ("What the owner ate, their calories, protein, carbs and fat, and how that compares with their daily goals. Use "
      "for 'how much protein have I had?', 'what did I eat yesterday?', 'how was my week?'. For more than one day it "
      "gives each day's total and the average. Answer with what was asked, not every number."),
-    {"from_date": {"type": "string", "description": "YYYY-MM-DD (default today)."},
-     "to_date": {"type": "string", "description": "YYYY-MM-DD, included (default the same day)."}}, [])
+    {"from_date": {"type": "string", "description": "today, yesterday or YYYY-MM-DD (default today)."},
+     "to_date": {"type": "string", "description": "today, yesterday or YYYY-MM-DD, included (default the same day)."}}, [])
 
 SET_FOOD_GOALS_TOOL = _fn(
     "set_food_goals",

@@ -1627,7 +1627,10 @@ def _food_owner_only() -> dict | None:
 
 
 def _day(text) -> date | None:
-    """A YYYY-MM-DD from the brain; empty means today."""
+    """"yesterday" or a YYYY-MM-DD from the brain; empty means today."""
+    said = str(text or "today").strip().lower()
+    if said in ("today", "yesterday"):
+        return datetime.now().date() - timedelta(days=said == "yesterday")
     try:
         return date.fromisoformat(str(text)[:10]) if text else datetime.now().date()
     except ValueError:
@@ -1643,6 +1646,8 @@ def _eaten_at(args: dict) -> tuple[float | None, str | None]:
         return None, "That isn't a valid time."
     if at > datetime.now().astimezone() + timedelta(minutes=10):
         return None, "That time hasn't come yet; the diary is only for what they already ate."
+    if at < datetime.now().astimezone() - timedelta(days=300):   # the brain can slip on the year, above all in January
+        return None, f"That's about a year back. Today is {datetime.now():%Y-%m-%d}; check the year."
     return at.timestamp(), None
 
 
@@ -1679,7 +1684,7 @@ async def tool_change_food(args: dict) -> dict:
         return refused
     day = _day(args.get("day"))
     if day is None:
-        return {"ok": False, "error": "The day must look like 2026-11-30."}
+        return {"ok": False, "error": "The day must be today, yesterday or look like 2026-11-30."}
     diary = food.Diary(brain)
     if args.get("id"):
         found = [e for e in await asyncio.to_thread(diary.entries, date(1970, 1, 2), datetime.now().date())
@@ -1700,6 +1705,11 @@ async def tool_change_food(args: dict) -> dict:
             gone = await asyncio.to_thread(diary.remove, entry["id"])
             return f"Deleted the {entry['name']}." if gone else "That was already gone."
 
+        if (waiting := food_deletions.get()) is not None:   # in the app: one yes for all of them
+            if all(e["id"] != entry["id"] for e in waiting):
+                waiting.append(entry)
+            return {"ok": False, "waiting_for_yes": True, "note": "Not deleted yet. The app asks them by itself, "
+                                                                    "so say nothing about this deletion."}
         said = food.describe(entry)
         return ask_first("delete_food", {"food": entry["name"], "when": said["when"]},
                          f"Delete {entry['name']}, {food.total([entry])['calories']:.0f} calories, "
@@ -1730,11 +1740,15 @@ async def tool_food_summary(args: dict) -> dict:
     last = _day(args.get("to_date")) if args.get("to_date") else first
     if first is None or last is None or last < first:
         return {"ok": False, "error": "Dates must look like 2026-11-30, the first one first."}
+    if (last - first).days > 92:
+        return {"ok": False, "error": f"That's over three months, the most I can add up. Today is "
+                                      f"{datetime.now():%Y-%m-%d}; check the year and call this again."}
     diary = food.Diary(brain)
+    if (datetime.now().date() - last).days > 300 and not await asyncio.to_thread(diary.entries, first, last):
+        return {"ok": False, "error": f"Nothing is logged that far back. Today is {datetime.now():%Y-%m-%d}; "
+                                      "check the year and ask again."}
     if first == last:
         return {"ok": True, **await asyncio.to_thread(food.day_report, diary, first)}
-    if (last - first).days > 92:
-        return {"ok": False, "error": "That's too long; ask for three months at most."}
     return {"ok": True, **await asyncio.to_thread(food.range_report, diary, first, last)}
 
 
@@ -1748,6 +1762,115 @@ async def tool_set_food_goals(args: dict) -> dict:
     before = await asyncio.to_thread(diary.goals)
     after = await asyncio.to_thread(diary.set_goals, new)
     return {"ok": True, "before": food.goal_lines(before), "now": food.goal_lines(after)}
+
+
+# --- talking inside the ASTRA Health app
+
+food_said: contextvars.ContextVar[str] = contextvars.ContextVar("food_said", default="")
+food_just_logged: list[str] = []    # what the message before this one added
+_MORE = re.compile(r"\b(again|another|more|same|extra|seconds?|too|also)\b", re.IGNORECASE)
+
+
+async def tool_log_food_in_app(args: dict) -> dict:
+    """Logs it, unless the brain is only repeating what the last message already added."""
+    name, said = str(args.get("name") or ""), food_said.get()
+    if (any(food.same_name(name, n) for n in food_just_logged)
+            and not food._words(name) & food._words(said) and not _MORE.search(said)):
+        return {"ok": False, "error": "That is already in the diary from their last message, so it wasn't added again. "
+                                      "Don't say you added it."}
+    return await tool_log_food(args)
+
+
+food_agent = Agent()                # the same brain model, with nothing but the diary's tools
+food_agent.tools = {"log_food": (food.LOG_FOOD_TOOL, tool_log_food_in_app),
+                    "change_food": (food.CHANGE_FOOD_TOOL, tool_change_food),
+                    "food_summary": (food.FOOD_SUMMARY_TOOL, tool_food_summary),
+                    "set_food_goals": (food.SET_FOOD_GOALS_TOOL, tool_set_food_goals)}
+food_talk = Conversation()
+food_gate = safety.Gate()           # its own, so a yes in the app never answers a question asked at home
+food_talk_lock = asyncio.Lock()
+food_deletions: contextvars.ContextVar[list | None] = contextvars.ContextVar("food_deletions", default=None)
+food_changes: contextvars.ContextVar[list | None] = contextvars.ContextVar("food_changes", default=None)
+
+
+def _food_result(name: str, args: dict, result: dict) -> None:
+    _log_tool(name, args, result)
+    if result.get("ok") and name != "food_summary" and food_changes.get() is not None:
+        food_changes.get().append((name, result))
+
+
+food_agent.on_result = _food_result
+
+
+def _delete_together(entries: list[dict]) -> str:
+    """Asks once about everything they wanted gone, and returns the question."""
+    names = [f"{e['name']} ({food.total([e])['calories']:.0f} kcal)" for e in entries]
+
+    async def run() -> str:
+        diary = food.Diary(brain)
+        gone = [e["name"] for e in entries if await asyncio.to_thread(diary.remove, e["id"])]
+        return f"Deleted {_and(gone)}." if gone else "That was already gone."
+
+    return food_gate.ask("sir", "delete_food", {"food": _and([e["name"] for e in entries])},
+                         f"Delete {_and(names)}?", run)
+
+
+def _and(names: list[str]) -> str:
+    return " and ".join([", ".join(names[:-1]), names[-1]] if len(names) > 1 else names)
+
+
+async def talk_about_food(text: str) -> dict:
+    """One thing said in the app. The app is on the owner's own phone and can already
+    change the diary by itself, so no voice check is needed here."""
+    current_speaker.set("sir")
+    deletions, changes = [], []
+    food_deletions.set(deletions)
+    food_changes.set(changes)
+    food_said.set(text)
+
+    if (waiting := food_gate.take("sir")) is not None:
+        yes, no = safety.is_yes(text), safety.is_no(text)
+        safety.record("sir", waiting.action, waiting.args,
+                      "approved" if yes else "declined" if no else "dropped: no yes")
+        if yes or no:
+            reply = await waiting.run() if yes else "Okay, I left it."
+            food_talk.add(text, reply)
+            return {"ok": True, "reply": reply, "asks": False}
+
+    prompt = await asyncio.to_thread(lambda: food.talk_prompt(food.Diary(brain), waiting.question if waiting else ""))
+    parts: list[str] = []
+    try:
+        if not food_agent.openai_on:   # the backup model has no tools, so it could only pretend
+            raise AgentError("no_key")
+        async for piece in food_agent._stream_openai(food_talk.history(), text, prompt):
+            parts.append(piece)
+    except AgentError as e:
+        log.warning("food talk: %s", e.code)
+        if not changes:
+            return {"ok": False, "error": "I couldn't reach my AI model just now. Try again in a moment."}
+        parts = ["That's saved, but I lost my connection before I could say more."]
+        deletions.clear()
+    food_just_logged[:] = [result["added"]["food"] for name, result in changes if name == "log_food"]
+    if deletions:
+        question = _delete_together(deletions)
+        parts = [*parts, " ", question] if changes else [question]   # nothing else worth saying before it
+    lines = [line.strip() for line in "".join(parts).splitlines() if line.strip()]
+    reply = "\n".join(dict.fromkeys(lines)) or "Done."     # the model now and then says its line twice
+    food_talk.add(text, reply)
+    await asyncio.to_thread(brain.log_turn, "astra-health", "sir", text, reply, f"openai:{config.OPENAI_MODEL}")
+    return {"ok": True, "reply": reply, "asks": bool(deletions)}
+
+
+@app.post("/me/food/say")
+async def food_say(request: Request) -> JSONResponse:
+    if no := private._refusal(request, needs_json=True):
+        return no
+    text = (await private._body(request)).get("text")
+    if not isinstance(text, str) or not 0 < len(text.strip()) <= 1000:
+        return private._fail(400, "I didn't catch that.")
+    async with food_talk_lock:
+        out = await talk_about_food(text.strip())
+    return JSONResponse(out, status_code=200 if out["ok"] else 502, headers={"Cache-Control": "no-store"})
 
 
 async def tool_ask_linux(args: dict) -> dict:

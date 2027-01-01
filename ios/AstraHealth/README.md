@@ -1,7 +1,8 @@
 # ASTRA Health
 
 A personal food diary for iPhone. Snap a meal, and AI estimates its calories, protein, carbs and fat.
-A dashboard shows protein, carbs, fat and calories against your goals, by day and by week.
+Or tap the microphone and tell Astra what you had, what to change or what to delete. The Diary page shows rings with
+how much of each goal you have reached. A dashboard shows protein, carbs, fat and calories against your goals, by day and by week.
 SwiftUI, Swift 6, iOS 17 or later, SwiftData on the phone, and an optional copy on your Astra server, so you can log,
 change and delete food or set goals by telling Astra.
 
@@ -24,9 +25,12 @@ change and delete food or set goals by telling Astra.
 - `Core/AstraClient.swift` sends the photo to Astra, and `Core/ClaudeClient.swift` sends it to the Anthropic API when
   the app has its own key; `Core/Estimate.swift` holds the
   prompt and the JSON shape; `Core/MealReview.swift` runs one photo from estimate to result.
+- `Core/Listener.swift` turns speech into text, `Core/Talk.swift` holds the conversation with Astra and
+  `Pages/TalkPage.swift` shows it. Astra's side is `/me/food/say` in `server/astra_core/main.py`.
 - `Core/Models.swift` has what is stored: diary entries, My Foods and the daily goals. Photos are not stored.
 - `Core/Sync.swift` keeps the phone and Astra the same: `context.commit()` saves and marks a change, and `Syncer` sends
   it and fetches Astra's. The server's side is `server/astra_core/food.py`. The later change to a record wins.
 - `Pages/` has one file per screen, `Design/` has Astra's look.
 - In debug builds, `CLAUDE_BASE_URL` in the environment points the app at a stand-in server for testing, and
-  `ASTRA_HEALTH_SERVER` does the same for Astra. The simulator never uses the real Astra by itself.
+  `ASTRA_HEALTH_SERVER` does the same for Astra. `ASTRA_HEALTH_SPEECH` plays a sound file into the
+  microphone button. The simulator never uses the real Astra by itself.
