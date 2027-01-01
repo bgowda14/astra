@@ -77,6 +77,15 @@ final class ClaudeReplyTests: XCTestCase {
         XCTAssertTrue(text.contains("- it was three\n- no butter"))
         XCTAssertTrue(text.contains("- Was there butter?"))
         XCTAssertFalse(text.contains("My answers"))
+        // Its own guess must not look like the user's numbers, or it never changes them.
+        XCTAssertTrue(text.contains("not my numbers"))
+        let edited = FollowUp(name: "Paratha", macros: Macros(calories: 300), isEdited: true, answers: [])
+        XCTAssertTrue(EstimatePrompt.userText(library: [], followUp: edited).contains("Keep what I typed"))
+    }
+
+    func testMeasuringComesBeforeTheNumbers() throws {
+        let fields = try XCTUnwrap(EstimatePrompt.schema["properties"] as? [String: Any])
+        XCTAssertEqual(fields.keys.min(), "analysis")
     }
 
     func testPercentOfTheGoal() {

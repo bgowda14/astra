@@ -171,7 +171,7 @@ struct ReviewPage: View {
                 if let error = review.refineError {
                     Text(error.localizedDescription).font(.astra(size: 13, weight: .medium))
                 }
-                SpeakField(listener: listener, typed: $typed, isTyping: $isTyping, hint: "“It was three, no butter”", isBusy: review.isRefining,
+                SpeakField(listener: listener, typed: $typed, isTyping: $isTyping, hint: "“The plate is 8 inches wide”", isBusy: review.isRefining,
                            listen: listen, send: correct)
             }
         }

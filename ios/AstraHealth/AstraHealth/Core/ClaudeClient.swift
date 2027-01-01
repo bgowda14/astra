@@ -61,7 +61,7 @@ struct ClaudeClient: Sendable {
         ]
         var request = try makeRequest("v1/messages")
         request.httpMethod = "POST"
-        request.httpBody = try JSONSerialization.data(withJSONObject: body)
+        request.httpBody = try JSONSerialization.data(withJSONObject: body, options: .sortedKeys)
         return try Self.parse(try await send(request))
     }
 

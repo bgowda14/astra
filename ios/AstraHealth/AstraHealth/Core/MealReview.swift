@@ -41,6 +41,10 @@ final class MealReview: Identifiable {
     /// The numbers differ from the estimate.
     var wasCorrected: Bool { estimate.map { $0.macros != macros } ?? false }
 
+    private var isEdited: Bool {
+        wasCorrected || estimate.map { ($0.libraryMatch ?? $0.description) != name } ?? true
+    }
+
     func start(library: [KnownFood]) async {
         phase = .estimating
         do {
@@ -67,7 +71,7 @@ final class MealReview: Identifiable {
             let allCorrections = corrections + [correction].compactMap { $0 }
             let open = questions.filter { question in !answered.contains { $0.question == question } }
             show(try await ask(library: library, followUp: FollowUp(
-                name: name, macros: macros, answers: allAnswers, corrections: allCorrections, openQuestions: open)))
+                name: name, macros: macros, isEdited: isEdited, answers: allAnswers, corrections: allCorrections, openQuestions: open)))
             (answeredBefore, corrections) = (allAnswers, allCorrections)
             return true
         } catch let error as EstimateError {
