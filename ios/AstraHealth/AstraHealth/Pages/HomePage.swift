@@ -170,8 +170,11 @@ private struct DayList: View {
     @Query private var foods: [LibraryFood]
     @Query private var goals: [DailyGoals]
     @State private var editing: MealEntry?
+    @State private var opened: Set<Meal> = []
+    private let day: Date
 
     init(day: Date) {
+        self.day = day
         let range = Calendar.current.dayRange(of: day)
         let start = range.lowerBound, end = range.upperBound
         _entries = Query(filter: #Predicate { $0.date >= start && $0.date < end }, sort: \.date, order: .reverse)
@@ -179,7 +182,7 @@ private struct DayList: View {
 
     var body: some View {
         List {
-            TotalsCard(total: entries.reduce(Macros()) { $0 + $1.total }, meals: entries.count,
+            TotalsCard(total: entries.reduce(Macros()) { $0 + $1.total }, foods: entries.count,
                        goals: goals.first?.macros ?? Macros()).cardRow()
             if entries.isEmpty {
                 GlassCard(cornerRadius: 24, padding: 16) {
@@ -191,28 +194,112 @@ private struct DayList: View {
                 }
                 .cardRow()
             }
-            ForEach(entries) { entry in
-                EntryRow(entry: entry, food: foods.first { $0.id == entry.foodID }) { editing = entry }
-                    .cardRow()
-                    .swipeActions(edge: .trailing) {
-                        Button("Delete", systemImage: "trash", role: .destructive) {
-                            context.delete(entry)
-                            context.commit()
-                        }
-                    }
+            ForEach(MealGroup.list(from: entries)) { group in
+                let isOpen = opened.contains(group.meal)
+                MealCard(group: group, isOpen: isOpen) {
+                    withAnimation(.smooth) { opened.formSymmetricDifference([group.meal]) }
+                }
+                .cardRow()
+                if isOpen {
+                    ForEach(group.entries) { row(for: $0) }
+                    MoveMenu(from: group.meal) { move(group, to: $0) }.cardRow()
+                }
             }
         }
+        .onChange(of: day) { opened = [] }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         // Closes by itself if Astra deletes the meal meanwhile.
         .sheet(item: Binding(get: { entries.first { $0 === editing } }, set: { editing = $0 })) { EntryEditor(entry: $0) }
+    }
+
+    private func row(for entry: MealEntry) -> some View {
+        EntryRow(entry: entry, food: foods.first { $0.id == entry.foodID }) { editing = entry }
+            .padding(.leading, 20)
+            .cardRow()
+            .swipeActions(edge: .trailing) {
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    context.delete(entry)
+                    context.commit()
+                }
+            }
+    }
+
+    private func move(_ group: MealGroup, to meal: Meal) {
+        withAnimation(.smooth) {
+            for entry in group.entries { entry.meal = meal }
+            context.commit()
+            opened.remove(group.meal)
+            opened.insert(meal)
+        }
+    }
+}
+
+/// One meal, closed: what it was and what it came to. Tapping shows the foods in it.
+private struct MealCard: View {
+    let group: MealGroup
+    let isOpen: Bool
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            GlassCard(cornerRadius: 24, padding: 16) {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 14) {
+                        Image(systemName: group.meal.symbol)
+                            .font(.system(size: 20, weight: .medium))
+                            .frame(width: 30)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(group.meal.title).font(.astra(size: 21, weight: .semibold))
+                            Text(group.entries.count == 1 ? "1 food" : "\(group.entries.count) foods")
+                                .font(.astra(size: 14)).foregroundStyle(Theme.ink.opacity(0.75))
+                        }
+                        Spacer(minLength: 0)
+                        VStack(alignment: .trailing, spacing: 0) {
+                            Text(group.total.calories.whole).font(.astra(size: 26, weight: .medium))
+                                .contentTransition(.numericText())
+                            Text("kcal").font(.astra(size: 12)).foregroundStyle(Theme.ink.opacity(0.75))
+                        }
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 14, weight: .semibold))
+                            .rotationEffect(.degrees(isOpen ? 180 : 0))
+                    }
+                    if isOpen { MacroLine(macros: group.total).padding(.leading, 44) }
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(isOpen ? "Open" : "Closed")
+        .accessibilityHint(isOpen ? "Hides the foods" : "Shows the foods")
+    }
+}
+
+/// Moves a whole meal, for when it was logged at another time than it was eaten.
+private struct MoveMenu: View {
+    let from: Meal
+    let move: (Meal) -> Void
+
+    var body: some View {
+        Menu {
+            ForEach(Meal.allCases.filter { $0 != from }) { meal in
+                Button(meal.title, systemImage: meal.symbol) { move(meal) }
+            }
+        } label: {
+            Label("Move to another meal", systemImage: "arrow.up.arrow.down")
+                .font(.astra(size: 14, weight: .medium)).foregroundStyle(Theme.ink)
+                .padding(.horizontal, 16).frame(minHeight: 44)
+                .frosted(in: Capsule(), interactive: true)
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 
 /// The day against its goals: a ring for calories and one for each macro.
 private struct TotalsCard: View {
     let total: Macros
-    let meals: Int
+    let foods: Int
     let goals: Macros
     @State private var editsGoals = false
 
@@ -234,7 +321,7 @@ private struct TotalsCard: View {
                         Text(GoalMeter.distance(total.calories, to: goals.calories, unit: "kcal"))
                             .font(.astra(size: 15, weight: .medium)).padding(.top, 4)
                     }
-                    Text(meals == 1 ? "1 entry" : "\(meals) entries")
+                    Text(foods == 1 ? "1 food" : "\(foods) foods")
                         .font(.astra(size: 13)).foregroundStyle(Theme.ink.opacity(0.7))
                 }
                 .accessibilityElement(children: .combine)
@@ -285,22 +372,25 @@ private struct EntryRow: View {
     let food: LibraryFood?
     let onEdit: () -> Void
 
+    private var title: String {
+        let name = entry.name.prefix(1).uppercased() + entry.name.dropFirst()
+        return entry.count == 1 ? name : "\(name) ×\(entry.count.tidy)"
+    }
+
     var body: some View {
-        GlassCard(cornerRadius: 24, padding: 14) {
+        GlassCard(cornerRadius: 20, padding: 12) {
             HStack(spacing: 10) {
                 Button(action: onEdit) {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(entry.count == 1 ? entry.name : "\(entry.name) ×\(entry.count.tidy)")
+                            Text(title)
                                 .font(.astra(size: 16, weight: .semibold))
                                 .lineLimit(2)
                             MacroLine(macros: entry.total)
-                            Text(entry.date.formatted(date: .omitted, time: .shortened))
-                                .font(.astra(size: 12)).foregroundStyle(Theme.ink.opacity(0.75))
                         }
                         Spacer(minLength: 0)
                         VStack(alignment: .trailing, spacing: 0) {
-                            Text(entry.total.calories.tidy).font(.astra(size: 22, weight: .medium))
+                            Text(entry.total.calories.tidy).font(.astra(size: 19, weight: .medium))
                             Text("kcal").font(.astra(size: 12)).foregroundStyle(Theme.ink.opacity(0.75))
                         }
                     }

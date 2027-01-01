@@ -78,7 +78,7 @@ recognised voice or passphrase. Run it only on a private tailnet you control, an
 3. **Mac app** (optional, macOS 26 or later): `desktop/build.sh --open`. See [desktop/README.md](desktop/README.md).
 4. **Camera** (optional): see the scripts in `server/deploy/`.
 
-Server tests (383 pass locally, also run in CI on every change to `server/`):
+Server tests (384 pass locally, also run in CI on every change to `server/`):
 
 ```bash
 cd server && uv run pytest

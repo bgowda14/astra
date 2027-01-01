@@ -15,6 +15,7 @@ struct EntryEditor: View {
     @State private var name: String
     @State private var macros: Macros
     @State private var count: Double
+    @State private var meal: Meal
     @State private var asksToUpdate = false
 
     init(entry: MealEntry) {
@@ -25,6 +26,7 @@ struct EntryEditor: View {
         _name = State(initialValue: entry.name)
         _macros = State(initialValue: entry.macros)
         _count = State(initialValue: entry.count)
+        _meal = State(initialValue: entry.meal)
     }
 
     private var food: LibraryFood? { foods.first { $0.id == foodID } }
@@ -38,13 +40,14 @@ struct EntryEditor: View {
                         SectionLabel(text: "One serving")
                         FoodFields(name: $name, macros: $macros)
                         NumberField(label: "Servings", unit: "×", value: $count)
+                        MealPicker(meal: $meal)
                     }
                     .padding(14)
                     .panel(.paper)
                     if !note.isEmpty {
                         GlassCard(cornerRadius: 24, padding: 14) { Text(note).font(.astra(size: 14)) }
                     }
-                    Button("Delete meal", role: .destructive) {
+                    Button("Delete this food", role: .destructive) {
                         dismiss()
                         guard !isGone else { return }
                         context.delete(entry)
@@ -58,7 +61,7 @@ struct EntryEditor: View {
                 .padding(16)
             }
             .onBackdrop()
-            .navigationTitle("Edit meal")
+            .navigationTitle("Edit food")
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(.hidden, for: .navigationBar)
             .toolbar {
@@ -84,6 +87,7 @@ struct EntryEditor: View {
         entry.name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         entry.macros = macros
         entry.count = count
+        if meal != entry.meal { entry.meal = meal }
         context.commit()
         dismiss()
     }

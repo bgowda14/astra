@@ -39,6 +39,7 @@ router = APIRouter(prefix="/me/food")
 
 GOALS_ID = "goals"
 MACROS = ("calories", "protein", "carbs", "fat")
+MEALS = ("breakfast", "lunch", "dinner", "snacks")
 UNITS = {"calories": "kcal", "protein": "g", "carbs": "g", "fat": "g"}
 MOST = 100_000          # no single number in a diary is bigger
 MAX_CHANGES = 500       # records in one request
@@ -81,8 +82,16 @@ def clean(kind: str, data: dict) -> dict:
     if kind == "entry":
         out |= {"at": number(data.get("at"), 1e11) or time.time(), "count": number(data.get("count", 1)),
                 "note": str(data.get("note") or "")[:1000], "food_id": _uuid(data.get("food_id")),
-                "is_counter": data.get("is_counter") is True}
+                "is_counter": data.get("is_counter") is True,
+                "meal": data.get("meal") if data.get("meal") in MEALS else None}   # None: it goes by the time
     return out
+
+
+def meal_at(at: float) -> str:
+    """The usual meal at this time, when nobody said which. `Meal.at` in the app's Models.swift is the same."""
+    hour = datetime.fromtimestamp(at).hour
+    return ("breakfast" if 5 <= hour < 11 else "lunch" if 11 <= hour < 16 else
+            "snacks" if 16 <= hour < 18 else "dinner")   # dinner also late at night
 
 
 # ---------------------------------------------------------------- the diary
@@ -226,7 +235,7 @@ def matching(items: list[dict], name: str) -> list[dict]:
 def describe(entry: dict) -> dict:
     """An entry as Astra's brain sees it."""
     at = datetime.fromtimestamp(entry["at"]).astimezone()
-    return {"id": entry["id"], "food": entry["name"], "servings": round(entry["count"], 2),
+    return {"id": entry["id"], "food": entry["name"], "meal": entry.get("meal") or meal_at(entry["at"]), "servings": round(entry["count"], 2),
             "when": f"{at:%A} {at:%B} {at.day}, {at:%I:%M %p}".replace(" 0", " "),
             "one_serving": {k: round(entry[k], 1) for k in MACROS}, "total": say(total([entry]))}
 
@@ -345,6 +354,9 @@ set_food_goals. For anything else, say in one sentence to ask you in the main As
 
 - When they say what they had, log it at once, one log_food call for each different food, with how many they said. \
 Estimate the numbers yourself when they give none. Don't ask about portions. But if they name no food ("had lunch"), log nothing and ask what it was.
+- The app shows one card each for breakfast, lunch, dinner and snacks. Foods they say together belong to the same meal: \
+give them the same meal. If they name the meal, use it; a drink, sweet or small bite by itself is snacks; otherwise \
+leave meal out and the time decides. To move a meal ("that was lunch"), call change_food once for each food in it.
 - Act only on their newest message. Everything in earlier messages is already done: never log or change it again.
 - "Make it three", "the second one", "that": work out which entry they mean from the conversation and the diary below. \
 If it could be more than one, ask which.
@@ -392,6 +404,9 @@ def _fn(name: str, description: str, properties: dict, required: list[str]) -> d
 
 _ONE_SERVING = {k: {"type": "number", "minimum": 0, "description": f"{UNITS[k]} in ONE serving."} for k in MACROS}
 
+_MEAL = {"type": "string", "enum": list(MEALS),
+         "description": "The meal it belongs to, if they said it or it is clearly a snack. Left out, the time decides."}
+
 LOG_FOOD_TOOL = _fn(
     "log_food",
     ("Add something the owner ate or drank to their food diary (the ASTRA Health app shows it). Use for 'I had two "
@@ -404,6 +419,7 @@ LOG_FOOD_TOOL = _fn(
      "servings": {"type": "number", "minimum": 0.1, "description": "How many (default 1)."},
      **_ONE_SERVING,
      "they_gave_numbers": {"type": "boolean", "description": "True only if they said the numbers themselves."},
+     "meal": _MEAL,
      "when": {"type": "string", "description": "When they ate it, ISO 8601 with UTC offset. Leave out for now."}},
     ["name", *MACROS])
 
@@ -419,6 +435,7 @@ CHANGE_FOOD_TOOL = _fn(
      "new_name": {"type": "string"},
      "servings": {"type": "number", "minimum": 0.1, "description": "The new number of servings in all."},
      **_ONE_SERVING,
+     "meal": _MEAL,
      "when": {"type": "string", "description": "A new time, ISO 8601 with UTC offset."}},
     ["action"])
 

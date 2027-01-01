@@ -2,7 +2,8 @@
 
 A personal food diary for iPhone. Snap a meal, and AI estimates its calories, protein, carbs and fat.
 If it got something wrong, say or type what to change and it estimates again.
-Or tap the microphone and tell Astra what you had, what to change or what to delete. The Diary page shows rings with
+Or tap the microphone and tell Astra what you had, what to change or what to delete. The Diary page has one
+card each for breakfast, lunch, dinner and snacks that opens to show its foods, and rings with
 how much of each goal you have reached. A dashboard shows protein, carbs, fat and calories against your goals, by day and by week.
 SwiftUI, Swift 6, iOS 17 or later, SwiftData on the phone, and an optional copy on your Astra server, so you can log,
 change and delete food or set goals by telling Astra.

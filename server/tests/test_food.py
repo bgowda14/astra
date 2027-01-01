@@ -124,6 +124,24 @@ async def test_edit_by_name_and_delete_only_after_a_yes(brain):
 
 
 @pytest.mark.asyncio
+async def test_foods_belong_to_a_meal(phone, brain):
+    at = [datetime(2026, 12, 31, h, 52).timestamp() for h in (4, 5, 10, 11, 15, 16, 18, 23)]
+    assert [food.meal_at(t) for t in at] == ["dinner", "breakfast", "breakfast", "lunch", "lunch", "snacks",
+                                            "dinner", "dinner"]
+    noon = (datetime.now().astimezone() - timedelta(days=1)).replace(hour=12, minute=0)
+    rice = (await main.tool_log_food({"name": "Rice", **PARATHA, "when": noon.isoformat()}))["added"]
+    chai = (await main.tool_log_food({"name": "Chai", **PARATHA, "when": noon.isoformat(), "meal": "snacks"}))["added"]
+    assert (rice["meal"], chai["meal"]) == ("lunch", "snacks")
+    moved = await main.tool_change_food({"action": "edit", "id": rice["id"], "meal": "dinner"})
+    assert moved["now"]["meal"] == "dinner"
+    later = await main.tool_change_food({"action": "edit", "id": rice["id"], "when": noon.replace(hour=8).isoformat()})
+    assert later["now"]["meal"] == "breakfast"
+    assert {c["data"]["name"]: c["data"]["meal"] for c in phone(0)["changes"]} == {"Rice": None, "Chai": "snacks"}
+    odd = change(name="Dal", at=time.time(), meal="second dinner", **PARATHA)
+    assert [c["data"]["meal"] for c in phone(0, odd)["changes"] if c["id"] == odd["id"]] == [None]
+
+
+@pytest.mark.asyncio
 async def test_goals_and_summaries(brain):
     today = datetime.now().date()
     assert (await main.tool_food_summary({}))["goals"] == "None set yet."

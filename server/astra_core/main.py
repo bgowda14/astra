@@ -1661,7 +1661,8 @@ async def tool_log_food(args: dict) -> dict:
     if problem:
         return {"ok": False, "error": problem}
     diary = food.Diary(brain)
-    entry = {"name": name, "at": at, "count": args.get("servings") or 1, **{k: args.get(k) for k in food.MACROS}}
+    entry = {"name": name, "at": at, "count": args.get("servings") or 1, "meal": args.get("meal"),
+             **{k: args.get(k) for k in food.MACROS}}
     known = [f for f in await asyncio.to_thread(diary.foods) if food.same_name(f["name"], name)]
     if known:
         entry |= {"name": known[0]["name"], "food_id": known[0]["id"]}
@@ -1720,7 +1721,9 @@ async def tool_change_food(args: dict) -> dict:
         return {"ok": False, "error": problem}
     new = {k: args[k] for k in food.MACROS if args.get(k) is not None}
     if at is not None:
-        new["at"] = at
+        new |= {"at": at, "meal": None}     # a new time can mean another meal
+    if args.get("meal") in food.MEALS:
+        new["meal"] = args["meal"]
     if args.get("servings"):
         new["count"] = args["servings"]
     if str(args.get("new_name") or "").strip():

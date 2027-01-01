@@ -24,6 +24,48 @@ struct Macros: Equatable, Sendable {
     }
 }
 
+/// Which meal of the day something belongs to. The diary shows one card for each.
+enum Meal: String, CaseIterable, Identifiable {
+    case breakfast, lunch, dinner, snacks
+
+    var id: Self { self }
+    var title: String { rawValue.capitalized }
+
+    var symbol: String {
+        switch self {
+        case .breakfast: "sunrise.fill"
+        case .lunch: "sun.max.fill"
+        case .dinner: "moon.stars.fill"
+        case .snacks: "cup.and.saucer.fill"
+        }
+    }
+
+    /// The usual meal at this time, when nobody said which one it was. `meal_at` in Astra's food.py is the same.
+    static func at(_ date: Date, in calendar: Calendar = .current) -> Meal {
+        switch calendar.component(.hour, from: date) {
+        case 5..<11: .breakfast
+        case 11..<16: .lunch
+        case 16..<18: .snacks
+        default: .dinner   // and late at night
+        }
+    }
+}
+
+/// One meal of a day with everything in it.
+struct MealGroup: Identifiable {
+    let meal: Meal
+    let entries: [MealEntry]
+
+    var id: Meal { meal }
+    var total: Macros { entries.reduce(Macros()) { $0 + $1.total } }
+
+    /// The meals that have something in them, in the order of the day.
+    static func list(from entries: [MealEntry]) -> [MealGroup] {
+        let sorted = Dictionary(grouping: entries.sorted { $0.date < $1.date }, by: \.meal)
+        return Meal.allCases.compactMap { meal in sorted[meal].map { MealGroup(meal: meal, entries: $0) } }
+    }
+}
+
 /// Something eaten.
 @Model
 final class MealEntry {
@@ -40,13 +82,15 @@ final class MealEntry {
     var foodID: UUID?
     /// Logged with the +1 button. There is at most one of these per food per day.
     var isCounter: Bool
+    /// The `Meal` the user or Astra chose. Missing means it goes by the time.
+    var chosenMeal: String?
     /// The same on this phone and with Astra. Missing only on meals from before syncing existed.
     var recordID: UUID?
     var needsSync: Bool = true
     var changedAt: Date = Date.distantPast
 
     init(date: Date = .now, name: String, macros: Macros, count: Double = 1, note: String = "",
-         foodID: UUID? = nil, isCounter: Bool = false) {
+         foodID: UUID? = nil, isCounter: Bool = false, meal: Meal? = nil) {
         self.date = date
         self.name = name
         self.calories = macros.calories
@@ -57,6 +101,7 @@ final class MealEntry {
         self.note = note
         self.foodID = foodID
         self.isCounter = isCounter
+        self.chosenMeal = meal?.rawValue
         self.recordID = UUID()
     }
 
@@ -66,6 +111,11 @@ final class MealEntry {
     }
 
     var total: Macros { macros * count }
+
+    var meal: Meal {
+        get { chosenMeal.flatMap(Meal.init) ?? .at(date) }
+        set { chosenMeal = newValue.rawValue }
+    }
 }
 
 /// A food in the My Foods library.

@@ -143,3 +143,15 @@ extension View {
         }
     }
 }
+
+/// Breakfast, lunch, dinner or snacks.
+struct MealPicker: View {
+    @Binding var meal: Meal
+
+    var body: some View {
+        Picker("Meal", selection: $meal) {
+            ForEach(Meal.allCases) { Text($0.title).tag($0) }
+        }
+        .pickerStyle(.segmented)
+    }
+}

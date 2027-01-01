@@ -88,6 +88,21 @@ final class ClaudeReplyTests: XCTestCase {
         XCTAssertEqual(fields.keys.min(), "analysis")
     }
 
+    func testFoodsAreGroupedIntoMeals() {
+        func at(_ hour: Int) -> Date { Calendar.current.date(bySettingHour: hour, minute: 52, second: 0, of: .now)! }
+        XCTAssertEqual([4, 5, 10, 11, 15, 16, 18, 23].map { Meal.at(at($0)) },
+                       [.dinner, .breakfast, .breakfast, .lunch, .lunch, .snacks, .dinner, .dinner])
+        let rice = MealEntry(date: at(20), name: "Rice", macros: Macros(calories: 200), count: 2)
+        let sambar = MealEntry(date: at(19), name: "Sambar", macros: Macros(calories: 150))
+        let coffee = MealEntry(date: at(20), name: "Iced coffee", macros: Macros(calories: 290), meal: .snacks)
+        let groups = MealGroup.list(from: [rice, coffee, sambar])
+        XCTAssertEqual(groups.map(\.meal), [.dinner, .snacks])
+        XCTAssertEqual(groups[0].entries.map(\.name), ["Sambar", "Rice"])
+        XCTAssertEqual(groups[0].total.calories, 550)
+        XCTAssertEqual(coffee.payload.meal, "snacks")
+        XCTAssertNil(rice.payload.meal)
+    }
+
     func testPercentOfTheGoal() {
         XCTAssertEqual(GoalPercent.text(36, of: 150), "24%")
         XCTAssertEqual(GoalPercent.text(180, of: 150), "120%")

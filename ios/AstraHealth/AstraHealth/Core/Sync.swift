@@ -52,9 +52,10 @@ struct SyncRecord: Codable {
         var note: String?
         var foodID: UUID?
         var isCounter: Bool?
+        var meal: String?
 
         enum CodingKeys: String, CodingKey {
-            case name, calories, protein, carbs, fat, at, count, note, foodID = "food_id", isCounter = "is_counter"
+            case name, calories, protein, carbs, fat, at, count, note, meal, foodID = "food_id", isCounter = "is_counter"
         }
 
         init(_ macros: Macros) {
@@ -82,6 +83,7 @@ extension MealEntry: Synced {
         data.note = note
         data.foodID = foodID
         data.isCounter = isCounter
+        data.meal = chosenMeal
         return data
     }
 }
@@ -247,6 +249,7 @@ final class Syncer {
             entry.note = data.note ?? ""
             entry.foodID = data.foodID
             entry.isCounter = data.isCounter ?? false
+            entry.chosenMeal = data.meal.flatMap(Meal.init)?.rawValue
             item = entry
         case LibraryFood.kind:
             guard let id else { return }

@@ -14,6 +14,7 @@ struct ReviewPage: View {
 
     @State private var showsSettings = false
     @State private var asksToUpdate = false
+    @State private var meal = Meal.at(.now)
     /// Changes to start another attempt.
     @State private var attempt = 0
     @State private var refinement: Task<Void, Never>?
@@ -129,6 +130,7 @@ struct ReviewPage: View {
         if review.estimate != nil { corrections }
         VStack(alignment: .leading, spacing: 10) {
             FoodFields(name: $review.name, macros: $review.macros)
+            MealPicker(meal: $meal)
         }
         .padding(14)
         .panel(.paper)
@@ -249,7 +251,7 @@ struct ReviewPage: View {
 
     private func store() {
         context.insert(MealEntry(name: review.name.trimmingCharacters(in: .whitespacesAndNewlines), macros: perServing,
-                                 count: servings, note: review.note, foodID: matchedFood?.id))
+                                 count: servings, note: review.note, foodID: matchedFood?.id, meal: meal))
         context.commit()
         onSaved()
         dismiss()
