@@ -21,7 +21,7 @@ struct SettingsPage: View {
                         VStack(alignment: .leading, spacing: 8) {
                             SectionLabel(text: "Your data", symbol: "lock", tint: Theme.ink)
                             Text("Your diary, My Foods and goals are on this iPhone, and Astra keeps a copy on your "
-                                 + "Linux laptop. When you snap a meal, the photo, your My Foods list and your answers "
+                                 + "Linux laptop. When you snap a meal, the photo, your My Foods list and what you say about it "
                                  + (usesAstra ? "go through Astra to OpenAI" : "go to Anthropic")
                                  + " for the estimate. Neither the app nor Astra keeps the photo. When you talk "
                                  + "to Astra, your voice becomes text on this iPhone (or at Apple, if iOS can't do it here), and the text and your recent meals "

@@ -70,6 +70,15 @@ final class ClaudeReplyTests: XCTestCase {
         XCTAssertFalse(Listener.startedOver("two", after: "", gap: 5))
     }
 
+    func testPromptCarriesCorrections() {
+        let followUp = FollowUp(name: "Paratha", macros: Macros(calories: 260), answers: [],
+                                corrections: ["it was three", "no butter"], openQuestions: ["Was there butter?"])
+        let text = EstimatePrompt.userText(library: [], followUp: followUp)
+        XCTAssertTrue(text.contains("- it was three\n- no butter"))
+        XCTAssertTrue(text.contains("- Was there butter?"))
+        XCTAssertFalse(text.contains("My answers"))
+    }
+
     func testPercentOfTheGoal() {
         XCTAssertEqual(GoalPercent.text(36, of: 150), "24%")
         XCTAssertEqual(GoalPercent.text(180, of: 150), "120%")

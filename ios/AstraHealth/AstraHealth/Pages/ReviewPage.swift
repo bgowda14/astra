@@ -5,7 +5,9 @@ import SwiftUI
 struct ReviewPage: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @Query(sort: \LibraryFood.name) private var foods: [LibraryFood]
+    @Query(sort: \MealEntry.date, order: .reverse) private var eaten: [MealEntry]
 
     @Bindable var review: MealReview
     let onSaved: () -> Void
@@ -15,6 +17,9 @@ struct ReviewPage: View {
     /// Changes to start another attempt.
     @State private var attempt = 0
     @State private var refinement: Task<Void, Never>?
+    @State private var listener = Listener()
+    @State private var typed = ""
+    @FocusState private var isTyping: Bool
 
     var body: some View {
         NavigationStack {
@@ -29,7 +34,7 @@ struct ReviewPage: View {
                 }
                 .padding(16)
             }
-            .onBackdrop()
+            .onBackdrop(keyboardDone: !isTyping)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Close") { dismiss() }
@@ -46,7 +51,11 @@ struct ReviewPage: View {
         .task(id: attempt) {
             if review.phase != .ready { await review.start(library: knownFoods) }
         }
-        .onDisappear { refinement?.cancel() }
+        .onDisappear {
+            refinement?.cancel()
+            listener.cancel()
+        }
+        .onChange(of: scenePhase) { if scenePhase == .background { listener.cancel() } }
         .sheet(isPresented: $showsSettings, onDismiss: { attempt += 1 }) { SettingsPage() }
         .askToUpdateFood($asksToUpdate, name: matchedFood?.name ?? "", to: perServing) { update in
             if update { matchedFood?.macros = perServing }
@@ -117,6 +126,7 @@ struct ReviewPage: View {
                 }
             }
         }
+        if review.estimate != nil { corrections }
         VStack(alignment: .leading, spacing: 10) {
             FoodFields(name: $review.name, macros: $review.macros)
         }
@@ -142,6 +152,42 @@ struct ReviewPage: View {
         }
     }
 
+    /// Say what the estimate got wrong.
+    private var corrections: some View {
+        GlassCard(cornerRadius: 24, padding: 14) {
+            VStack(alignment: .leading, spacing: 10) {
+                SectionLabel(text: "Not right? Say what to change", symbol: "waveform", tint: Theme.ink)
+                ForEach(Array(review.corrections.enumerated()), id: \.offset) { Text("“\($1)”").font(.astra(size: 14)) }
+                if listener.isListening, !listener.text.isEmpty {
+                    Text("“\(listener.text)”").font(.astra(size: 15, weight: .medium))
+                }
+                if review.isRefining {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(Theme.ink)
+                        Text("Estimating again").font(.astra(size: 15))
+                    }
+                }
+                if let problem = listener.problem { ListenerTrouble(problem: problem) }
+                if let error = review.refineError {
+                    Text(error.localizedDescription).font(.astra(size: 13, weight: .medium))
+                }
+                SpeakField(listener: listener, typed: $typed, isTyping: $isTyping, hint: "“It was three, no butter”", isBusy: review.isRefining,
+                           listen: listen, send: correct)
+            }
+        }
+    }
+
+    private func listen() {
+        Task { await listener.start(expecting: FoodWords.mine(eaten: eaten, foods: foods)) { correct($0) } }
+    }
+
+    private func correct(_ said: String) {
+        listener.cancel()
+        refinement = Task {
+            if await !review.refine(library: knownFoods, correction: said) { typed = said }   // ready to send again
+        }
+    }
+
     private var questions: some View {
         GlassCard {
             VStack(alignment: .leading, spacing: 12) {
@@ -155,9 +201,6 @@ struct ReviewPage: View {
                             .background(Theme.paper, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                             .accessibilityLabel(question)
                     }
-                }
-                if let error = review.refineError {
-                    Text(error.localizedDescription).font(.astra(size: 13, weight: .medium))
                 }
                 Button {
                     refinement = Task { await review.refine(library: knownFoods) }
@@ -200,6 +243,7 @@ struct ReviewPage: View {
 
     private func save() {
         guard canSave else { return }
+        listener.cancel()
         if matchedFood != nil, review.wasCorrected { asksToUpdate = true } else { store() }
     }
 

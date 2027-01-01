@@ -190,6 +190,12 @@ final class Listener {
 
 /// Names that speech recognition wouldn't expect in an English sentence.
 enum FoodWords {
+    /// The latest foods in the diary, then My Foods.
+    static func mine(eaten: [MealEntry], foods: [LibraryFood]) -> [String] {
+        var seen = Set<String>()
+        return (eaten.prefix(40).map(\.name) + foods.map(\.name)).filter { seen.insert($0.lowercased()).inserted }
+    }
+
     static let common = [
         "paratha", "parathas", "aloo paratha", "roti", "rotis", "chapati", "chapatis", "naan", "poori", "pooris",
         "idli", "idlis", "dosa", "dosas", "masala dosa", "vada", "vadas", "uttapam", "upma", "pongal", "poha",

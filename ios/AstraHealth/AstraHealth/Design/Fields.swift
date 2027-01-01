@@ -113,16 +113,18 @@ extension View {
     }
 
     /// A list, scroll view or form on the desert.
-    func onBackdrop() -> some View {
+    func onBackdrop(keyboardDone: Bool = true) -> some View {
         scrollContentBackground(.hidden)
             .scrollDismissesKeyboard(.interactively)
             .background { Backdrop() }
             .toolbar {
                 // The number pad has no key of its own to put it away.
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button("Done") {
-                        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                if keyboardDone {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button("Done") {
+                            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+                        }
                     }
                 }
             }

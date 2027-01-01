@@ -1,6 +1,7 @@
 # ASTRA Health
 
 A personal food diary for iPhone. Snap a meal, and AI estimates its calories, protein, carbs and fat.
+If it got something wrong, say or type what to change and it estimates again.
 Or tap the microphone and tell Astra what you had, what to change or what to delete. The Diary page shows rings with
 how much of each goal you have reached. A dashboard shows protein, carbs, fat and calories against your goals, by day and by week.
 SwiftUI, Swift 6, iOS 17 or later, SwiftData on the phone, and an optional copy on your Astra server, so you can log,
@@ -26,7 +27,7 @@ change and delete food or set goals by telling Astra.
   the app has its own key; `Core/Estimate.swift` holds the
   prompt and the JSON shape; `Core/MealReview.swift` runs one photo from estimate to result.
 - `Core/Listener.swift` turns speech into text, `Core/Talk.swift` holds the conversation with Astra and
-  `Pages/TalkPage.swift` shows it. Astra's side is `/me/food/say` in `server/astra_core/main.py`.
+  `Pages/TalkPage.swift` shows it. `Design/SpeakField.swift` is the microphone field, also used to correct a photo. Astra's side is `/me/food/say` in `server/astra_core/main.py`.
 - `Core/Models.swift` has what is stored: diary entries, My Foods and the daily goals. Photos are not stored.
 - `Core/Sync.swift` keeps the phone and Astra the same: `context.commit()` saves and marks a change, and `Syncer` sends
   it and fetches Astra's. The server's side is `server/astra_core/food.py`. The later change to a record wins.

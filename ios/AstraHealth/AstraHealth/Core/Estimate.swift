@@ -50,6 +50,10 @@ struct FollowUp: Sendable {
     let name: String
     let macros: Macros
     let answers: [AnsweredQuestion]
+    /// What the user said was wrong, oldest first.
+    var corrections: [String] = []
+    /// Asked on screen and not answered yet; a spoken correction may answer them.
+    var openQuestions: [String] = []
 }
 
 enum EstimatePrompt {
@@ -84,8 +88,21 @@ enum EstimatePrompt {
         if let followUp {
             let lines = followUp.answers.map { "Q: \($0.question)\nA: \($0.answer)" }
             parts.append("The estimate so far, including any corrections I made: \(followUp.name), \(values(followUp.macros)).")
-            parts.append("My answers to your questions:\n" + lines.joined(separator: "\n"))
-            parts.append("Estimate again with these answers taken into account.")
+            if !lines.isEmpty { parts.append("My answers to your questions:\n" + lines.joined(separator: "\n")) }
+            if !followUp.corrections.isEmpty {
+                if !followUp.openQuestions.isEmpty {
+                    parts.append("Your open questions, which I may be answering below:\n"
+                        + followUp.openQuestions.map { "- \($0)" }.joined(separator: "\n"))
+                }
+                parts.append("What I said is wrong or missing, oldest first:\n"
+                    + followUp.corrections.map { "- \($0)" }.joined(separator: "\n"))
+                parts.append("""
+                    I know what I ate, so my words win over how the photo looks. They come from speech recognition, \
+                    so read odd words as the likely food. Change only what they affect and keep the rest of the \
+                    estimate. If I give numbers, use them exactly.
+                    """)
+            }
+            parts.append("Estimate again with this taken into account.")
         }
         return parts.joined(separator: "\n\n")
     }

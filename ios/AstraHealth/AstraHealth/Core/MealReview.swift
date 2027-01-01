@@ -22,6 +22,8 @@ final class MealReview: Identifiable {
     private var jpeg: Data?
     /// Everything answered so far, so a later round doesn't forget the first.
     private var answeredBefore: [AnsweredQuestion] = []
+    /// What you said was wrong, in your words.
+    private(set) var corrections: [String] = []
 
     init(photo: UIImage) { self.photo = photo }
 
@@ -53,21 +55,28 @@ final class MealReview: Identifiable {
         }
     }
 
-    func refine(library: [KnownFood]) async {
-        guard hasAnswers, !isRefining else { return }
+    /// Asks again with your answers, and with `correction` if you said something was wrong. False if it failed.
+    @discardableResult
+    func refine(library: [KnownFood], correction: String? = nil) async -> Bool {
+        guard hasAnswers || correction != nil, !isRefining else { return false }
         isRefining = true
         refineError = nil
         defer { isRefining = false }
         do {
-            let all = answeredBefore + answered
-            show(try await ask(library: library, followUp: FollowUp(name: name, macros: macros, answers: all)))
-            answeredBefore = all
+            let allAnswers = answeredBefore + answered
+            let allCorrections = corrections + [correction].compactMap { $0 }
+            let open = questions.filter { question in !answered.contains { $0.question == question } }
+            show(try await ask(library: library, followUp: FollowUp(
+                name: name, macros: macros, answers: allAnswers, corrections: allCorrections, openQuestions: open)))
+            (answeredBefore, corrections) = (allAnswers, allCorrections)
+            return true
         } catch let error as EstimateError {
             refineError = error
         } catch is CancellationError {
         } catch {
             refineError = .server(error.localizedDescription)
         }
+        return false
     }
 
     /// Skip the estimate and type the numbers in.
